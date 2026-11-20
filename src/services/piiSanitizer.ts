@@ -26,7 +26,6 @@ export function sanitizeAndPseudonymize(rawText: string): SanitizeResult {
   const tokens: RedactionToken[] = [];
   let workingText = rawText;
 
-  // Helper to safely register and replace a token
   const registerToken = (match: string, type: RedactionToken['type'], prefix: string) => {
     if (tokens.some(t => t.original === match)) return;
     const tokenHash = Math.abs(hashString(match)).toString(16).toUpperCase().slice(0, 4);
@@ -35,7 +34,7 @@ export function sanitizeAndPseudonymize(rawText: string): SanitizeResult {
     workingText = workingText.split(match).join(replacement);
   };
 
-  // 1. SSN Regex (\b\d{3}-\d{2}-\d{4}\b)
+  // 1. SSN Regex
   const ssnRegex = /\b\d{3}-\d{2}-\d{4}\b/g;
   const ssnMatches = rawText.match(ssnRegex) || [];
   for (const match of ssnMatches) {
@@ -56,7 +55,7 @@ export function sanitizeAndPseudonymize(rawText: string): SanitizeResult {
     registerToken(match, 'PHONE', 'PHONE');
   }
 
-  // 4. Financial Figures (e.g. $142,000,000 USD or $14.2M)
+  // 4. Financial Figures
   const financialRegex = /\$\d{1,3}(?:,\d{3})*(?:\.\d+)?(?:\s*(?:million|billion|M|B|USD|k))?/gi;
   const finMatches = rawText.match(financialRegex) || [];
   for (const match of finMatches) {
@@ -65,23 +64,20 @@ export function sanitizeAndPseudonymize(rawText: string): SanitizeResult {
     }
   }
 
-  // 5. Dynamic Rule-Based Named Entity Recognition (NER) for Arbitrary Names
-  // Matches honorifics: Dr. First Last, Prof. First Last, Mr./Ms. First Last
+  // 5. Dynamic NER: Honorifics
   const honorificRegex = /\b(?:Dr\.|Doctor|Prof\.|Professor|Mr\.|Ms\.|Mrs\.)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)/g;
   let match: RegExpExecArray | null;
   while ((match = honorificRegex.exec(rawText)) !== null) {
-    const fullMatch = match[0];
-    registerToken(fullMatch, 'NAME', 'CLINICIAN');
+    registerToken(match[0], 'NAME', 'CLINICIAN');
   }
 
-  // Matches labeled person fields: Patient: John Doe, Contact: Sarah Jenkins, Lead: Marcus Sterling
+  // 6. Dynamic NER: Labeled Person Fields
   const labeledPersonRegex = /\b(?:Patient(?:\s+Name)?|Attending(?:\s+Physician)?|Lead(?:\s+Sponsor|\s+Counsel|\s+Negotiator)?|Contact|Client|Subject|Author|User)\s*[:—–-]\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)/g;
   while ((match = labeledPersonRegex.exec(rawText)) !== null) {
-    const nameMatch = match[1];
-    registerToken(nameMatch, 'NAME', 'PERSON');
+    registerToken(match[1], 'NAME', 'PERSON');
   }
 
-  // 6. Pre-seeded institutional & corporate entities
+  // 7. Known institutions & medical systems
   const institutionalEntities = [
     { name: 'Mount Zion Comprehensive Cancer Center', replacement: '[REGIONAL_HOSPITAL_SYS]', type: 'MEDICAL' as const },
     { name: 'Stanford Neurosurgical Oncology', replacement: '[TIER1_RESEARCH_CLINIC]', type: 'MEDICAL' as const },
@@ -111,4 +107,57 @@ export function rehydrateText(sanitizedResponse: string, tokens: RedactionToken[
     output = output.split(token.replacement).join(token.original);
   }
   return output;
+}
+
+export interface Segment {
+  text: string;
+  isPii: boolean;
+  type?: string;
+  replacement?: string;
+}
+
+/**
+ * Splits raw text into visual segments highlighting quarantined entities.
+ */
+export function getVisualPiiSegments(rawText: string): Segment[] {
+  const { tokens } = sanitizeAndPseudonymize(rawText);
+  if (tokens.length === 0) {
+    return [{ text: rawText, isPii: false }];
+  }
+
+  // Sort tokens by descending length so larger phrases match first
+  const sorted = [...tokens].sort((a, b) => b.original.length - a.original.length);
+
+  // Build a master regex of all original tokens escaped
+  const escaped = sorted.map(t => t.original.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  const regex = new RegExp(`(${escaped})`, 'g');
+
+  const segments: Segment[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = regex.exec(rawText)) !== null) {
+    const start = match.index;
+    const matchedText = match[0];
+
+    if (start > lastIndex) {
+      segments.push({ text: rawText.slice(lastIndex, start), isPii: false });
+    }
+
+    const matchedToken = sorted.find(t => t.original === matchedText);
+    segments.push({
+      text: matchedText,
+      isPii: true,
+      type: matchedToken?.type,
+      replacement: matchedToken?.replacement
+    });
+
+    lastIndex = start + matchedText.length;
+  }
+
+  if (lastIndex < rawText.length) {
+    segments.push({ text: rawText.slice(lastIndex), isPii: false });
+  }
+
+  return segments;
 }
