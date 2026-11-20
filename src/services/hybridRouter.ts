@@ -1,6 +1,7 @@
 import { TargetEngine, RouterResult, TelemetryReport } from '../types';
 import { sanitizeAndPseudonymize, rehydrateText, computeSha256 } from './piiSanitizer';
 import { queryCloudGeminiFlash } from './firebase';
+import { generateLocalSummary, generateLocalFlashcards } from './localAiEngine';
 
 interface ChromeAIWindow extends Window {
   ai?: {
@@ -61,7 +62,6 @@ export async function executeHybridAI(
   if (mustRunLocal) {
     if (actionType === 'audit_pii') {
       engine = hasNativeNano ? 'ON_DEVICE_NANO' : 'CLIENT_OFFLINE_WASM';
-      await new Promise(resolve => setTimeout(resolve, 80));
       output = `### [Local On-Device Audit — Zero-Data-Leak Shield]
 🛡️ **Audit Status:** Complete (${entityCount} sensitive entities quarantined in browser memory)
 - **SSNs / Tax IDs:** ${tokens.filter(t => t.type === 'SSN').length} detected & masked
@@ -71,7 +71,7 @@ export async function executeHybridAI(
 
 *All identified records remain cryptographically isolated in local RAM. Zero egress bytes emitted.*`;
     } else {
-      // For summaries or flashcards, attempt real Chrome Built-in AI Prompt API first!
+      // For summaries or flashcards, attempt real Chrome Built-in AI Prompt API first
       const promptInstruction = actionType === 'flashcards'
         ? `Create 3 concise Q&A study flashcards based on this confidential text:\n${noteContent}`
         : `Provide a concise 3-bullet sovereign summary of this confidential text:\n${noteContent}`;
@@ -85,43 +85,29 @@ export async function executeHybridAI(
         engine = 'ON_DEVICE_NANO';
         output = `### [Native Chrome Built-in AI (Gemini Nano) — Live Hardware Execution]\n\n${realNanoOutput}`;
       } else {
-        // High-fidelity client on-device fallback (Wasm / local engine)
+        // High-fidelity dynamic client on-device engine (runs locally over actual text)
         engine = hasNativeNano ? 'ON_DEVICE_NANO' : 'CLIENT_OFFLINE_WASM';
-        await new Promise(resolve => setTimeout(resolve, 95 + Math.random() * 40));
 
         if (actionType === 'flashcards') {
-          output = `### [On-Device Flashcards — Generated Locally]
-**Card 1:**
-- **Q:** What is the primary histological finding and genetic marker status?
-- **A:** High-Grade Glioblastoma Multiforme (WHO Grade IV); IDH1 wild-type, MGMT unmethylated.
-
-**Card 2:**
-- **Q:** What is the frontline chemoradiation protocol?
-- **A:** Temozolomide 150mg/m2 daily concurrent with 60 Gy localized radiotherapy.
-
-**Card 3:**
-- **Q:** Why is Dexamethasone and Levetiracetam administered?
-- **A:** Dexamethasone for cerebral edema control; Levetiracetam for seizure prophylaxis.`;
+          output = generateLocalFlashcards(noteContent);
         } else {
-          output = `### [On-Device Sovereign Summary — Local Engine]
-• **Core Subject:** High-priority clinical oncology case review under strict air-gap governance.
-• **Primary Finding:** 3.2cm infiltrating frontoparietal mass confirmed as IDH1 wild-type Glioblastoma (Grade IV).
-• **Actionable Regimen:** Concomitant Temozolomide + 60 Gy radiotherapy, with anti-edema and anti-seizure support.
-• **Privacy Guarantee:** Executed 100% on local silicon. Zero cloud transmission.`;
+          output = generateLocalSummary(noteContent);
         }
       }
     }
   } else {
     // Cloud Escalation via Firebase AI Logic Gateway
     engine = 'CLOUD_FLASH_FIREBASE';
-    const taskKey = noteContent.includes('Acquisition') ? 'ma_analysis' : 'deep_synthesis';
+    const taskKey = noteContent.toLowerCase().includes('acquisition') || noteContent.toLowerCase().includes('valuation') 
+      ? 'ma_analysis' 
+      : 'deep_synthesis';
     const rawCloudResponse = await queryCloudGeminiFlash(sanitizedText, taskKey);
     // Local re-hydration of pseudonymized tokens
     output = rehydrateText(rawCloudResponse, tokens);
   }
 
   const endTime = performance.now();
-  const latencyMs = Math.round(endTime - startTime);
+  const latencyMs = Math.max(1, Math.round(endTime - startTime));
 
   // Cost and Token calculations ($0.00015 per 1,000 cloud tokens avoided)
   const tokensSaved = mustRunLocal ? tokenLength : 0;
