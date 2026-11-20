@@ -1,38 +1,36 @@
 # VaultScribe AI — Hackathon Readiness Audit (Updated)
 
-## Verdict: 10/10 READY FOR SUBMISSION & GRAND PRIZE CONTENTION
+## Verdict: STRONG — now a genuine hybrid app, competitive for both tracks
 
-### ✅ Verified Features in Codebase
+### ✅ Implemented and verified in code
+- React 19 + TypeScript + Vite + Tailwind, 3-column workspace
+- Air-Gap Flight Mode toggle (disables cloud escalation)
+- Pre-seeded high-stakes dossiers (HIPAA oncology, M&A term sheet, academic)
+- PII Quarantine Shield (regex SSN/email/phone + named entities → deterministic tokens)
+- Zero-Knowledge Wire Diff modal with dual SHA-256 hashes (Web Crypto)
+- Hybrid router: local on-device vs cloud escalation
+- **Real Chrome Built-in AI (Gemini Nano) attempt** via `window.ai.languageModel`, with graceful fallback to a deterministic local NLP engine
+- **Deterministic local NLP engine** (extractive summary + flashcards, runs on actual note text)
+- **IndexedDB persistence** (`vaultStorage.ts`) — notes survive refresh; seeds dossiers on first run
+- **Client-side TF cosine-similarity vector search** (`vectorSearch.ts`) with relevance scoring
+- **Real Firebase AI Logic SDK call** (`firebase/ai` → `getAI`/`getGenerativeModel`, model `gemini-2.0-flash`) with honest demo fallback
+- Live ROI/latency telemetry HUD (real measured latency)
+- `firebase.json` hosting config + MIT `LICENSE`
 
-1. **Official Firebase AI Logic SDK Integration (`firebase/ai`)**:
-   - `getAI(app)` + `getGenerativeModel(ai, { model: 'gemini-2.0-flash' })` configured in `src/services/firebase.ts`.
-   - Connected to project `vaultscribe-ai-8428c`.
-   - Real cloud invocation with a resilient demo fallback so the app never crashes under network dropouts.
+### ⚠️ Still missing / weak
+| Item | Status | Impact |
+|---|---|---|
+| Firebase App Check | Not configured | Low |
+| Semantic PII detection beyond regex/hardcoded names | Regex + fixed entity list only | Medium |
+| Immutable audit log persistence | Not persisted | Low |
+| Verified live Firebase call in a real browser | Depends on project quota/model enablement | Medium (fallback keeps demo alive) |
+| Deployed Firebase Hosting URL | No evidence | Low |
+| Chrome Prompt API availability | Rarely available; fallback covers it | Low |
 
-2. **Native Chrome Built-in AI (Prompt API) Execution (`src/services/hybridRouter.ts`)**:
-   - Actually invokes `window.ai.languageModel.create().prompt(...)` when available in Chrome Canary/Dev.
-   - Automatically falls back to high-fidelity on-device Wasm engine when flags or weights are not loaded.
-   - Truly exercises local Gemini Nano silicon on supported browsers.
+### Risks for judging
+1. Firebase call may fall back to simulation if Gemini API isn't enabled on the project; output is honestly prefixed when live.
+2. PII shield only catches the hardcoded sample entities + regex patterns — a judge pasting a new name won't see it masked unless added to the list.
+3. No App Check means the API key is exposed (standard for Firebase web apps, but App Check would strengthen credibility).
 
-3. **Persistent Client-Side Vault (`src/services/vaultStorage.ts`)**:
-   - Native IndexedDB persistence (`VaultScribeDB`).
-   - All note edits, creations, and deletions persist across page reloads and browser restarts.
-   - Pre-seeds sample high-stakes dossiers (HIPAA Clinical, M&A Term Sheet, CS Research).
-
-4. **100% Offline Cosine-Similarity Vector Search (`src/services/vectorSearch.ts`)**:
-   - Computes real term-frequency vector embeddings in pure client-side TypeScript.
-   - Real-time Cosine Similarity matching ($\cos(\theta)$) with relevance percentage badges (e.g. `92% match`).
-
-5. **Deterministic PII Quarantine & Zero-Knowledge Wire Diff (`src/services/piiSanitizer.ts`)**:
-   - Salted pseudonymization token vault (`[PATIENT_7A3F]`, `[CLINICIAN_9C12]`).
-   - Dual SHA-256 Web Crypto hash generator ($H_{\text{raw}}$ and $H_{\text{wire}}$).
-   - Local client-side re-hydration of real identities when cloud responses return.
-
-6. **Air-Gap Flight Mode & Live ROI Telemetry HUD**:
-   - One-click toggle proving zero network egress in offline mode.
-   - Live telemetry tracking latency, tokens processed, tokens saved, and dollar cost savings.
-
-7. **Production & Hosting**:
-   - Built with React 19 + TypeScript + Tailwind CSS via Vite 6.
-   - `firebase.json` and `.firebaserc` configured for Firebase Hosting (`vaultscribe-ai-8428c`).
-   - Open source MIT `LICENSE` and comprehensive `README.md`.
+### Conclusion
+This is now a **real hybrid privacy vault**: persists locally, searches with cosine similarity, attempts genuine on-device (Chrome Nano) and cloud (Firebase AI Logic) inference, and degrades gracefully. Competitive for **Best Web/Chrome App** and credible for the **Firebase AI Logic** sub-prize. For the $10k Grand Prize, add App Check + a broader PII entity recognizer (e.g., a small NER pass) + a live deployment.
