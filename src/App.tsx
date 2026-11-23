@@ -44,7 +44,18 @@ export default function App() {
     cost: 0.0064
   });
 
-  const activeNote = useMemo(() => {
+  const activeNote = useMemo((): VaultNote => {
+    if (notes.length === 0) {
+      return {
+        id: 'empty',
+        title: 'Untitled Sovereign Note',
+        category: 'Personal',
+        content: '',
+        updatedAt: new Date().toISOString(),
+        isAirGapped: true,
+        sensitivityScore: 0.1
+      };
+    }
     return notes.find(n => n.id === activeNoteId) || notes[0];
   }, [notes, activeNoteId]);
 
@@ -66,11 +77,13 @@ export default function App() {
       content: '',
       updatedAt: new Date().toISOString(),
       isAirGapped: true,
-      sensitivityScore: 0.2
+      sensitivityScore: 0.1
     };
     const updated = [newNote, ...notes];
     setNotes(updated);
     setActiveNoteId(newNote.id);
+    setEditorMode('raw');
+    setSearchQuery('');
     saveVaultNotes(updated);
   };
 
@@ -423,28 +436,44 @@ ${activeNote.content}
                     <ShieldCheck className="w-4 h-4" />
                     Real-Time Entity Highlight Inspector (All entities stay local)
                   </span>
-                  <span className="text-[11px] text-slate-500">Live Quarantine Mapping</span>
+                  <button
+                    onClick={() => setEditorMode('raw')}
+                    className="text-[11px] text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 px-2 py-0.5 rounded border border-emerald-500/30 transition flex items-center gap-1 font-sans font-medium"
+                  >
+                    Switch to Raw Editor
+                  </button>
                 </div>
-                <div className="whitespace-pre-wrap">
-                  {visualSegments.map((seg, idx) => {
-                    if (seg.isPii) {
-                      return (
-                        <span
-                          key={idx}
-                          className="bg-amber-500/20 text-amber-200 border border-amber-500/40 rounded px-1.5 py-0.5 mx-0.5 font-bold shadow-sm inline-flex items-center gap-1"
-                          title={`Protected entity: ${seg.type || 'PII'}`}
-                        >
-                          <Lock className="w-2.5 h-2.5 text-amber-400" />
-                          {seg.text}
-                          <span className="text-[9px] font-mono text-amber-400 opacity-80">
-                            {seg.replacement}
+                {!activeNote.content ? (
+                  <div
+                    onClick={() => setEditorMode('raw')}
+                    className="py-12 flex flex-col items-center justify-center text-slate-500 hover:text-slate-300 cursor-pointer transition border border-dashed border-slate-800 hover:border-emerald-500/40 rounded-lg p-6 my-4"
+                  >
+                    <FileText className="w-8 h-8 text-emerald-400/60 mb-2" />
+                    <p className="text-sm font-sans font-medium text-slate-300">This note is currently empty.</p>
+                    <p className="text-xs text-slate-500 mt-1 font-sans">Click anywhere here to switch to Raw Text and type.</p>
+                  </div>
+                ) : (
+                  <div className="whitespace-pre-wrap">
+                    {visualSegments.map((seg, idx) => {
+                      if (seg.isPii) {
+                        return (
+                          <span
+                            key={idx}
+                            className="bg-amber-500/20 text-amber-200 border border-amber-500/40 rounded px-1.5 py-0.5 mx-0.5 font-bold shadow-sm inline-flex items-center gap-1"
+                            title={`Protected entity: ${seg.type || 'PII'}`}
+                          >
+                            <Lock className="w-2.5 h-2.5 text-amber-400" />
+                            {seg.text}
+                            <span className="text-[9px] font-mono text-amber-400 opacity-80">
+                              {seg.replacement}
+                            </span>
                           </span>
-                        </span>
-                      );
-                    }
-                    return <span key={idx} className="text-slate-300">{seg.text}</span>;
-                  })}
-                </div>
+                        );
+                      }
+                      return <span key={idx} className="text-slate-300">{seg.text}</span>;
+                    })}
+                  </div>
+                )}
               </div>
             )}
           </div>
