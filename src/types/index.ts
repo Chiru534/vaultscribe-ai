@@ -35,3 +35,12 @@ export interface RouterResult {
   wirePayloadHash: string;
   tokens: RedactionToken[];
 }
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  engine?: TargetEngine;
+  latencyMs?: number;
+  timestamp: string;
+}

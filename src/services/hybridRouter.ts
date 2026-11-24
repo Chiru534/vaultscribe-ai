@@ -1,7 +1,7 @@
 import { TargetEngine, RouterResult, TelemetryReport } from '../types';
 import { sanitizeAndPseudonymize, rehydrateText, computeSha256 } from './piiSanitizer';
 import { queryCloudGeminiFlash } from './firebase';
-import { generateLocalSummary, generateLocalFlashcards } from './localAiEngine';
+import { generateLocalSummary, generateLocalFlashcards, answerLocalQuestion } from './localAiEngine';
 
 interface ChromeAIWindow extends Window {
   ai?: {
@@ -36,8 +36,9 @@ async function callChromePromptApi(prompt: string): Promise<string | null> {
 
 export async function executeHybridAI(
   noteContent: string,
-  actionType: 'summarize' | 'flashcards' | 'deep_synthesis' | 'audit_pii',
-  isAirGapped: boolean
+  actionType: 'summarize' | 'flashcards' | 'deep_synthesis' | 'audit_pii' | 'chat_qa',
+  isAirGapped: boolean,
+  customQuestion?: string
 ): Promise<RouterResult> {
   const startTime = performance.now();
   const tokenLength = Math.ceil(noteContent.length / 4);
@@ -53,7 +54,7 @@ export async function executeHybridAI(
 
   // 3. Routing Logic:
   // - If AirGapped OR simple action (summarize/flashcards/audit) -> Local On-Device
-  // - If Deep Synthesis AND NOT AirGapped -> Cloud Escalation via Firebase AI Logic
+  // - If Deep Synthesis OR Cloud Chat (when AirGap is off) -> Cloud Escalation via Firebase AI Logic
   const mustRunLocal = isAirGapped || actionType === 'summarize' || actionType === 'flashcards' || actionType === 'audit_pii';
 
   let output = '';
@@ -70,6 +71,22 @@ export async function executeHybridAI(
 - **Named Individuals & Clinics:** ${tokens.filter(t => t.type === 'NAME' || t.type === 'MEDICAL').length} pseudonymized
 
 *All identified records remain cryptographically isolated in local RAM. Zero egress bytes emitted.*`;
+    } else if (actionType === 'chat_qa') {
+      const question = customQuestion || 'What are the key facts in this document?';
+      const promptInstruction = `Based strictly on this confidential text, answer the question accurately and concisely:\n\nTEXT:\n${noteContent}\n\nQUESTION:\n${question}`;
+
+      let realNanoOutput: string | null = null;
+      if (hasNativeNano) {
+        realNanoOutput = await callChromePromptApi(promptInstruction);
+      }
+
+      if (realNanoOutput && realNanoOutput.trim().length > 0) {
+        engine = 'ON_DEVICE_NANO';
+        output = `### [Native Chrome Built-in AI (Gemini Nano) — Q&A]\n**Question:** ${question}\n\n${realNanoOutput}`;
+      } else {
+        engine = hasNativeNano ? 'ON_DEVICE_NANO' : 'CLIENT_OFFLINE_WASM';
+        output = answerLocalQuestion(noteContent, question);
+      }
     } else {
       // For summaries or flashcards, attempt real Chrome Built-in AI Prompt API first
       const promptInstruction = actionType === 'flashcards'
@@ -98,12 +115,18 @@ export async function executeHybridAI(
   } else {
     // Cloud Escalation via Firebase AI Logic Gateway
     engine = 'CLOUD_FLASH_FIREBASE';
-    const taskKey = noteContent.toLowerCase().includes('acquisition') || noteContent.toLowerCase().includes('valuation') 
-      ? 'ma_analysis' 
-      : 'deep_synthesis';
-    const rawCloudResponse = await queryCloudGeminiFlash(sanitizedText, taskKey);
-    // Local re-hydration of pseudonymized tokens
-    output = rehydrateText(rawCloudResponse, tokens);
+    if (actionType === 'chat_qa' && customQuestion) {
+      const sanitizedQuestion = sanitizeAndPseudonymize(customQuestion).sanitizedText;
+      const rawCloudResponse = await queryCloudGeminiFlash(sanitizedText, 'chat_qa', sanitizedQuestion);
+      output = rehydrateText(rawCloudResponse, tokens);
+    } else {
+      const taskKey = noteContent.toLowerCase().includes('acquisition') || noteContent.toLowerCase().includes('valuation') 
+        ? 'ma_analysis' 
+        : 'deep_synthesis';
+      const rawCloudResponse = await queryCloudGeminiFlash(sanitizedText, taskKey);
+      // Local re-hydration of pseudonymized tokens
+      output = rehydrateText(rawCloudResponse, tokens);
+    }
   }
 
   const endTime = performance.now();

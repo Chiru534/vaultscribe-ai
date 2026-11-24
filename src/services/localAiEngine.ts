@@ -79,3 +79,48 @@ ${cards.join('\n\n')}
 
 *Generated in browser memory using deterministic syntax extraction.*`;
 }
+
+export function answerLocalQuestion(text: string, question: string): string {
+  const sentences = splitSentences(text);
+  if (sentences.length === 0) {
+    return `### [Local On-Device Sovereign Engine]\nThe active note contains insufficient text to answer: "${question}".`;
+  }
+
+  const stopWords = new Set(['what', 'when', 'where', 'which', 'who', 'whom', 'whose', 'why', 'how', 'is', 'are', 'was', 'were', 'the', 'and', 'for', 'about', 'does', 'did']);
+  const qWords = question.toLowerCase().replace(/[^a-z0-9]/g, ' ').split(/\s+/).filter(w => w.length > 2 && !stopWords.has(w));
+
+  const scoredSentences = sentences.map(s => {
+    const sLower = s.toLowerCase();
+    let score = 0;
+    for (const w of qWords) {
+      if (sLower.includes(w)) {
+        score += 3;
+      }
+    }
+    return { sentence: s, score };
+  });
+
+  scoredSentences.sort((a, b) => b.score - a.score);
+  const matching = scoredSentences.filter(s => s.score > 0);
+
+  if (matching.length === 0) {
+    return `### [On-Device Sovereign Q&A — Zero Network Transmission]
+**Question:** ${question}
+
+**Answer:**
+No direct match found for that specific inquiry in this note. Closest excerpt:
+• ${sentences[0]}
+
+*Evaluated on-device in local memory.*`;
+  }
+
+  const topMatches = matching.slice(0, 3).map(m => `• ${m.sentence}`);
+
+  return `### [On-Device Sovereign Q&A — Zero Network Transmission]
+**Question:** ${question}
+
+**Direct Extracted Answer:**
+${topMatches.join('\n\n')}
+
+*Extracted locally on client hardware via deterministic syntactic parsing. Zero egress data.*`;
+}

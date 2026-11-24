@@ -3,9 +3,9 @@ import {
   Shield, ShieldCheck, Zap, Cloud, Lock, Unlock, 
   FileText, Plus, Trash2, Search, Cpu, CheckCircle2,
   Copy, RefreshCw, Eye, Hash, Sparkles, Download, 
-  Activity, Server, Database, Globe
+  Activity, Server, Database, Globe, Send, MessageSquare, Bot, User
 } from 'lucide-react';
-import { VaultNote, RouterResult } from './types';
+import { VaultNote, RouterResult, ChatMessage } from './types';
 import { INITIAL_DOSSIERS } from './services/sampleDossiers';
 import { executeHybridAI } from './services/hybridRouter';
 import { sanitizeAndPseudonymize, computeSha256, getVisualPiiSegments } from './services/piiSanitizer';
@@ -26,6 +26,16 @@ export default function App() {
   const [diffHashes, setDiffHashes] = useState<{ raw: string; wire: string; sanitized: string; count: number } | null>(null);
   const [hardwareDiag, setHardwareDiag] = useState<HardwareDiagnostics | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
+  const [activeRightTab, setActiveRightTab] = useState<'chat' | 'output'>('chat');
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
+    {
+      id: 'welcome',
+      role: 'assistant',
+      content: 'I am your Sovereign Vault Assistant. Ask me anything about the active note—in Air-Gap mode, all queries execute locally in browser RAM without touching the network.',
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    }
+  ]);
+  const [chatInput, setChatInput] = useState<string>('');
 
   // Load from IndexedDB on startup
   useEffect(() => {
@@ -120,9 +130,32 @@ export default function App() {
     saveVaultNotes(updated);
   };
 
+  const suggestedQuestions = useMemo(() => {
+    if (activeNote.category === 'Medical/HIPAA') {
+      return [
+        'What medications and dosages are prescribed?',
+        'Does the patient have any recorded allergies or risks?',
+        'Who is the attending physician and clinic?'
+      ];
+    }
+    if (activeNote.category === 'Corporate/M&A') {
+      return [
+        'What is the total purchase price and valuation?',
+        'What are the key antitrust and closing conditions?',
+        'What is the executive earn-out retention schedule?'
+      ];
+    }
+    return [
+      'What are the core conclusions and findings?',
+      'Extract all key entities and dates mentioned.',
+      'What action items or next steps are outlined?'
+    ];
+  }, [activeNote.category]);
+
   const handleRunAi = async (action: 'summarize' | 'flashcards' | 'deep_synthesis' | 'audit_pii') => {
     if (!activeNote.content.trim()) return;
     setIsExecuting(true);
+    setActiveRightTab('output');
     try {
       const result = await executeHybridAI(activeNote.content, action, isAirGapped);
       setLatestResult(result);
@@ -134,6 +167,59 @@ export default function App() {
       }
     } catch (err) {
       console.error(err);
+    } finally {
+      setIsExecuting(false);
+    }
+  };
+
+  const handleSendChat = async (questionOverride?: string) => {
+    const question = (questionOverride || chatInput).trim();
+    if (!question || !activeNote.content.trim() || isExecuting) return;
+
+    const userMsg: ChatMessage = {
+      id: `user-${Date.now()}`,
+      role: 'user',
+      content: question,
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    };
+
+    setChatMessages(prev => [...prev, userMsg]);
+    setChatInput('');
+    setIsExecuting(true);
+    setActiveRightTab('chat');
+
+    try {
+      const result = await executeHybridAI(activeNote.content, 'chat_qa', isAirGapped, question);
+      setLatestResult(result);
+
+      const assistantMsg: ChatMessage = {
+        id: `asst-${Date.now()}`,
+        role: 'assistant',
+        content: result.output,
+        engine: result.telemetry.engine,
+        latencyMs: result.telemetry.latencyMs,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      };
+
+      setChatMessages(prev => [...prev, assistantMsg]);
+
+      if (result.telemetry.tokensSaved > 0) {
+        setCumulativeSavings(prev => ({
+          tokens: prev.tokens + result.telemetry.tokensSaved,
+          cost: Number((prev.cost + result.telemetry.estimatedCostSavedUsd).toFixed(5))
+        }));
+      }
+    } catch (err) {
+      console.error(err);
+      setChatMessages(prev => [
+        ...prev,
+        {
+          id: `err-${Date.now()}`,
+          role: 'assistant',
+          content: 'Error processing sovereign query. Please try again.',
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        }
+      ]);
     } finally {
       setIsExecuting(false);
     }
@@ -480,7 +566,16 @@ ${activeNote.content}
 
           {/* AI ACTION BAR (BOTTOM OF EDITOR) */}
           <div className="p-4 border-t border-slate-800 bg-slate-900/60 flex items-center justify-between flex-wrap gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                disabled={isExecuting}
+                onClick={() => setActiveRightTab('chat')}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 text-xs font-semibold transition"
+              >
+                <MessageSquare className="w-3.5 h-3.5 text-indigo-400" />
+                <span>Ask Note (Chat)</span>
+              </button>
+
               <button
                 disabled={isExecuting}
                 onClick={() => handleRunAi('summarize')}
@@ -526,15 +621,37 @@ ${activeNote.content}
           </div>
         </main>
 
-        {/* RIGHT PANEL: AI OUTPUT & TELEMETRY STREAM */}
+        {/* RIGHT PANEL: SOVEREIGN CHAT & ACTION OUTPUT */}
         <aside className="w-96 border-l border-slate-800 bg-[#0D131F] flex flex-col flex-shrink-0">
           
-          <div className="p-3 border-b border-slate-800 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Cpu className="w-4 h-4 text-emerald-400" />
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-300">Hybrid Inference Output</span>
+          {/* TOP TAB CONTROLS */}
+          <div className="p-3 border-b border-slate-800 flex items-center justify-between bg-slate-900/60">
+            <div className="flex bg-slate-950 p-0.5 rounded-lg border border-slate-800 text-xs">
+              <button
+                onClick={() => setActiveRightTab('chat')}
+                className={`px-3 py-1 rounded-md font-semibold transition flex items-center gap-1.5 ${
+                  activeRightTab === 'chat'
+                    ? 'bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 shadow-sm'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                <span>Sovereign Chat</span>
+              </button>
+              <button
+                onClick={() => setActiveRightTab('output')}
+                className={`px-3 py-1 rounded-md font-semibold transition flex items-center gap-1.5 ${
+                  activeRightTab === 'output'
+                    ? 'bg-slate-800 text-white shadow-sm'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Cpu className="w-3.5 h-3.5" />
+                <span>Action Output</span>
+              </button>
             </div>
-            {latestResult && (
+
+            {activeRightTab === 'output' && latestResult && (
               <button
                 onClick={handleCopyOutput}
                 className="flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-200 transition"
@@ -545,61 +662,177 @@ ${activeNote.content}
             )}
           </div>
 
-          {/* Active Engine Badge & Real Measured Benchmarks */}
-          {latestResult && (
-            <div className="p-3 bg-slate-900/80 border-b border-slate-800">
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-[10px] uppercase font-bold text-slate-400">Execution Hardware</span>
-                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                  latestResult.telemetry.engine.includes('FLASH')
-                    ? 'bg-blue-500/20 text-blue-300 border-blue-500/40'
-                    : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                }`}>
-                  {latestResult.telemetry.engine}
+          {activeRightTab === 'chat' ? (
+            /* TAB 1: SOVEREIGN CHAT CONVERSATION */
+            <div className="flex-1 flex flex-col overflow-hidden">
+              {/* Privacy Route Status Banner */}
+              <div className="px-3 py-1.5 bg-slate-950/70 border-b border-slate-800/80 flex items-center justify-between text-[11px]">
+                <span className="flex items-center gap-1.5 text-slate-400 font-medium">
+                  <span className={`w-2 h-2 rounded-full ${isAirGapped ? 'bg-emerald-400 animate-pulse' : 'bg-blue-400'}`} />
+                  {isAirGapped ? 'Air-Gapped: Local RAM & Nano' : 'Hybrid Cloud: Sanitized Gemini Flash'}
+                </span>
+                <span className="text-[10px] font-mono text-slate-500">
+                  {isAirGapped ? 'Zero Egress' : 'Pseudonymized'}
                 </span>
               </div>
-              <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
-                <div className="bg-slate-950 p-2 rounded border border-slate-800">
-                  <span className="text-slate-500 block text-[9px]">CLOCK LATENCY</span>
-                  <span className="font-bold text-emerald-400">{latestResult.telemetry.latencyMs}ms</span>
-                </div>
-                <div className="bg-slate-950 p-2 rounded border border-slate-800">
-                  <span className="text-slate-500 block text-[9px]">SAVED TOKENS</span>
-                  <span className="font-bold text-amber-400">+{latestResult.telemetry.tokensSaved}</span>
-                </div>
+
+              {/* Chat Message Stream */}
+              <div className="flex-1 p-3 overflow-y-auto space-y-3 font-sans text-xs">
+                {chatMessages.map((msg) => (
+                  <div
+                    key={msg.id}
+                    className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
+                  >
+                    <div className="flex items-center gap-1.5 mb-1 px-1">
+                      {msg.role === 'user' ? (
+                        <>
+                          <span className="text-[10px] text-slate-500">{msg.timestamp}</span>
+                          <span className="text-[10px] font-semibold text-slate-400">You</span>
+                        </>
+                      ) : (
+                        <>
+                          <Bot className="w-3 h-3 text-emerald-400" />
+                          <span className="text-[10px] font-semibold text-emerald-400">VaultScribe AI</span>
+                          {msg.engine && (
+                            <span className={`text-[9px] font-mono px-1.5 py-0.2 rounded border ${
+                              msg.engine.includes('FLASH')
+                                ? 'bg-blue-500/10 text-blue-300 border-blue-500/30'
+                                : 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                            }`}>
+                              {msg.engine} • {msg.latencyMs}ms
+                            </span>
+                          )}
+                          <span className="text-[10px] text-slate-500">{msg.timestamp}</span>
+                        </>
+                      )}
+                    </div>
+                    <div
+                      className={`p-3 rounded-xl leading-relaxed whitespace-pre-wrap font-mono text-xs ${
+                        msg.role === 'user'
+                          ? 'bg-slate-800 text-slate-100 border border-slate-700/80 max-w-[90%]'
+                          : 'bg-slate-900/90 text-slate-200 border border-slate-800/90 max-w-[96%] shadow-md'
+                      }`}
+                    >
+                      {msg.content}
+                    </div>
+                  </div>
+                ))}
+
+                {/* Suggested Questions */}
+                {chatMessages.length <= 2 && (
+                  <div className="p-3 my-2 bg-slate-950/60 border border-slate-800/80 rounded-xl space-y-2">
+                    <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-400">
+                      <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>Suggested questions for this dossier:</span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {suggestedQuestions.map((q, idx) => (
+                        <button
+                          key={idx}
+                          disabled={isExecuting}
+                          onClick={() => handleSendChat(q)}
+                          className="w-full text-left text-xs p-2 rounded-lg bg-slate-900/80 hover:bg-slate-800 text-slate-300 hover:text-emerald-300 border border-slate-800/80 hover:border-emerald-500/30 transition flex items-center justify-between group disabled:opacity-50"
+                        >
+                          <span className="line-clamp-1">{q}</span>
+                          <span className="text-[10px] text-slate-500 group-hover:text-emerald-400 font-mono">Ask &rarr;</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Loading indicator */}
+                {isExecuting && (
+                  <div className="flex items-center gap-2 p-3 bg-slate-900/70 border border-emerald-500/20 rounded-xl text-xs text-slate-400 font-mono">
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+                    <span>Processing sovereign query on {isAirGapped ? 'local device' : 'Gemini 2.0 Flash'}...</span>
+                  </div>
+                )}
               </div>
+
+              {/* Chat Input Bar */}
+              <form
+                onSubmit={(e) => { e.preventDefault(); handleSendChat(); }}
+                className="p-2.5 border-t border-slate-800 bg-slate-950 flex items-center gap-2"
+              >
+                <input
+                  type="text"
+                  value={chatInput}
+                  onChange={(e) => setChatInput(e.target.value)}
+                  placeholder="Ask a confidential question about this note..."
+                  disabled={isExecuting}
+                  className="flex-1 bg-slate-900/90 border border-slate-700/80 focus:border-emerald-500/50 rounded-lg px-3 py-2 text-xs text-slate-200 placeholder-slate-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={isExecuting || !chatInput.trim()}
+                  className="p-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white transition flex items-center justify-center flex-shrink-0"
+                  title="Send question"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                </button>
+              </form>
             </div>
-          )}
+          ) : (
+            /* TAB 2: ACTION OUTPUT & TELEMETRY */
+            <div className="flex-1 flex flex-col overflow-hidden">
+              {/* Active Engine Badge & Real Measured Benchmarks */}
+              {latestResult && (
+                <div className="p-3 bg-slate-900/80 border-b border-slate-800">
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-[10px] uppercase font-bold text-slate-400">Execution Hardware</span>
+                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                      latestResult.telemetry.engine.includes('FLASH')
+                        ? 'bg-blue-500/20 text-blue-300 border-blue-500/40'
+                        : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                    }`}>
+                      {latestResult.telemetry.engine}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
+                    <div className="bg-slate-950 p-2 rounded border border-slate-800">
+                      <span className="text-slate-500 block text-[9px]">CLOCK LATENCY</span>
+                      <span className="font-bold text-emerald-400">{latestResult.telemetry.latencyMs}ms</span>
+                    </div>
+                    <div className="bg-slate-950 p-2 rounded border border-slate-800">
+                      <span className="text-slate-500 block text-[9px]">SAVED TOKENS</span>
+                      <span className="font-bold text-amber-400">+{latestResult.telemetry.tokensSaved}</span>
+                    </div>
+                  </div>
+                </div>
+              )}
 
-          {/* AI Response Text */}
-          <div className="flex-1 p-4 overflow-y-auto text-xs leading-relaxed font-mono">
-            {isExecuting ? (
-              <div className="h-full flex flex-col items-center justify-center text-slate-400 gap-3">
-                <RefreshCw className="w-6 h-6 animate-spin text-emerald-400" />
-                <p className="text-xs font-semibold">Executing sovereign hybrid task...</p>
-                <span className="text-[10px] text-slate-500 font-mono">Probing hardware and quarantine buffers</span>
+              {/* AI Response Text */}
+              <div className="flex-1 p-4 overflow-y-auto text-xs leading-relaxed font-mono">
+                {isExecuting ? (
+                  <div className="h-full flex flex-col items-center justify-center text-slate-400 gap-3">
+                    <RefreshCw className="w-6 h-6 animate-spin text-emerald-400" />
+                    <p className="text-xs font-semibold">Executing sovereign hybrid task...</p>
+                    <span className="text-[10px] text-slate-500 font-mono">Probing hardware and quarantine buffers</span>
+                  </div>
+                ) : latestResult ? (
+                  <div className="space-y-3 whitespace-pre-wrap text-slate-200">
+                    {latestResult.output}
+                  </div>
+                ) : (
+                  <div className="h-full flex flex-col items-center justify-center text-slate-500 text-center p-6 space-y-2">
+                    <ShieldCheck className="w-8 h-8 text-slate-600 mb-1" />
+                    <p className="font-semibold text-slate-400">Ready for Sovereign Execution</p>
+                    <p className="text-[11px]">Select a note or trigger an action from the editor bar below.</p>
+                  </div>
+                )}
               </div>
-            ) : latestResult ? (
-              <div className="space-y-3 whitespace-pre-wrap text-slate-200">
-                {latestResult.output}
-              </div>
-            ) : (
-              <div className="h-full flex flex-col items-center justify-center text-slate-500 text-center p-6 space-y-2">
-                <ShieldCheck className="w-8 h-8 text-slate-600 mb-1" />
-                <p className="font-semibold text-slate-400">Ready for Sovereign Execution</p>
-                <p className="text-[11px]">Select a note or sample dossier and trigger an on-device or cloud task below.</p>
-              </div>
-            )}
-          </div>
 
-          {/* Cryptographic SHA-256 Proof Banner */}
-          {latestResult && (
-            <div className="p-3 border-t border-slate-800 bg-slate-950 text-[10px] font-mono text-slate-400 flex items-center justify-between">
-              <span className="flex items-center gap-1">
-                <Hash className="w-3 h-3 text-emerald-400" />
-                Proof Hash:
-              </span>
-              <span className="text-slate-300 truncate max-w-[180px]">{latestResult.rawPayloadHash}</span>
+              {/* Cryptographic SHA-256 Proof Banner */}
+              {latestResult && (
+                <div className="p-3 border-t border-slate-800 bg-slate-950 text-[10px] font-mono text-slate-400 flex items-center justify-between">
+                  <span className="flex items-center gap-1">
+                    <Hash className="w-3 h-3 text-emerald-400" />
+                    Proof Hash:
+                  </span>
+                  <span className="text-slate-300 truncate max-w-[180px]">{latestResult.rawPayloadHash}</span>
+                </div>
+              )}
             </div>
           )}
         </aside>
