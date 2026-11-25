@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
 import { 
   Shield, ShieldCheck, Zap, Cloud, Lock, Unlock, 
   FileText, Plus, Trash2, Search, Cpu, CheckCircle2,
@@ -9,9 +9,16 @@ import { VaultNote, RouterResult, ChatMessage } from './types';
 import { INITIAL_DOSSIERS } from './services/sampleDossiers';
 import { executeHybridAI } from './services/hybridRouter';
 import { sanitizeAndPseudonymize, computeSha256, getVisualPiiSegments } from './services/piiSanitizer';
-import { loadVaultNotes, saveVaultNotes, deleteVaultNote } from './services/vaultStorage';
+import { loadVaultNotes, upsertVaultNote, deleteVaultNote } from './services/vaultStorage';
 import { searchNotesVector, ScoredVaultNote } from './services/vectorSearch';
 import { probeHardwareCapabilities, HardwareDiagnostics } from './services/hardwareProbe';
+
+const WELCOME_MESSAGE: ChatMessage = {
+  id: 'welcome',
+  role: 'assistant',
+  content: 'I am your Sovereign Vault Assistant. Ask me anything about the active note—in Air-Gap mode, all queries execute locally in browser RAM without touching the network.',
+  timestamp: 'Ready'
+};
 
 export default function App() {
   const [notes, setNotes] = useState<VaultNote[]>(INITIAL_DOSSIERS);
@@ -20,6 +27,7 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [isExecuting, setIsExecuting] = useState<boolean>(false);
   const [latestResult, setLatestResult] = useState<RouterResult | null>(null);
+  const [resultsByNote, setResultsByNote] = useState<Record<string, RouterResult>>({});
   const [showDiffModal, setShowDiffModal] = useState<boolean>(false);
   const [showDiagModal, setShowDiagModal] = useState<boolean>(false);
   const [editorMode, setEditorMode] = useState<'raw' | 'shield'>('raw');
@@ -27,15 +35,9 @@ export default function App() {
   const [hardwareDiag, setHardwareDiag] = useState<HardwareDiagnostics | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
   const [activeRightTab, setActiveRightTab] = useState<'chat' | 'output'>('chat');
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
-    {
-      id: 'welcome',
-      role: 'assistant',
-      content: 'I am your Sovereign Vault Assistant. Ask me anything about the active note—in Air-Gap mode, all queries execute locally in browser RAM without touching the network.',
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    }
-  ]);
+  const [chatThreads, setChatThreads] = useState<Record<string, ChatMessage[]>>({});
   const [chatInput, setChatInput] = useState<string>('');
+  const chatEndRef = useRef<HTMLDivElement>(null);
 
   // Load from IndexedDB on startup
   useEffect(() => {
@@ -79,6 +81,20 @@ export default function App() {
     return getVisualPiiSegments(activeNote.content);
   }, [activeNote.content]);
 
+  const activeChatMessages = useMemo(() => {
+    return chatThreads[activeNote.id] || [WELCOME_MESSAGE];
+  }, [chatThreads, activeNote.id]);
+
+  const activeResult = useMemo(() => {
+    return resultsByNote[activeNote.id] || null;
+  }, [resultsByNote, activeNote.id]);
+
+  const hasContent = activeNote.content.trim().length > 0;
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [activeChatMessages.length, isExecuting, activeNote.id]);
+
   const handleCreateNote = () => {
     const newNote: VaultNote = {
       id: `note-${Date.now()}`,
@@ -94,7 +110,7 @@ export default function App() {
     setActiveNoteId(newNote.id);
     setEditorMode('raw');
     setSearchQuery('');
-    saveVaultNotes(updated);
+    upsertVaultNote(newNote);
   };
 
   const handleDeleteNote = (id: string, e: React.MouseEvent) => {
@@ -109,25 +125,47 @@ export default function App() {
   };
 
   const handleUpdateContent = (content: string) => {
+    let editedNote: VaultNote | null = null;
     const updated = notes.map(n => {
       if (n.id === activeNoteId) {
-        return {
+        editedNote = {
           ...n,
           content,
           updatedAt: new Date().toISOString(),
           sensitivityScore: Math.min(1.0, Number((content.length / 1500).toFixed(2)))
         };
+        return editedNote;
       }
       return n;
     });
     setNotes(updated);
-    saveVaultNotes(updated);
+    if (editedNote) upsertVaultNote(editedNote);
   };
 
   const handleUpdateTitle = (title: string) => {
-    const updated = notes.map(n => n.id === activeNoteId ? { ...n, title } : n);
+    let editedNote: VaultNote | null = null;
+    const updated = notes.map(n => {
+      if (n.id === activeNoteId) {
+        editedNote = { ...n, title, updatedAt: new Date().toISOString() };
+        return editedNote;
+      }
+      return n;
+    });
     setNotes(updated);
-    saveVaultNotes(updated);
+    if (editedNote) upsertVaultNote(editedNote);
+  };
+
+  const handleUpdateCategory = (category: VaultNote['category']) => {
+    let editedNote: VaultNote | null = null;
+    const updated = notes.map(n => {
+      if (n.id === activeNoteId) {
+        editedNote = { ...n, category, updatedAt: new Date().toISOString() };
+        return editedNote;
+      }
+      return n;
+    });
+    setNotes(updated);
+    if (editedNote) upsertVaultNote(editedNote);
   };
 
   const suggestedQuestions = useMemo(() => {
@@ -154,11 +192,13 @@ export default function App() {
 
   const handleRunAi = async (action: 'summarize' | 'flashcards' | 'deep_synthesis' | 'audit_pii') => {
     if (!activeNote.content.trim()) return;
+    const targetNoteId = activeNote.id;
     setIsExecuting(true);
     setActiveRightTab('output');
     try {
       const result = await executeHybridAI(activeNote.content, action, isAirGapped);
       setLatestResult(result);
+      setResultsByNote(prev => ({ ...prev, [targetNoteId]: result }));
       if (result.telemetry.tokensSaved > 0) {
         setCumulativeSavings(prev => ({
           tokens: prev.tokens + result.telemetry.tokensSaved,
@@ -176,6 +216,7 @@ export default function App() {
     const question = (questionOverride || chatInput).trim();
     if (!question || !activeNote.content.trim() || isExecuting) return;
 
+    const targetNoteId = activeNote.id;
     const userMsg: ChatMessage = {
       id: `user-${Date.now()}`,
       role: 'user',
@@ -183,7 +224,10 @@ export default function App() {
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     };
 
-    setChatMessages(prev => [...prev, userMsg]);
+    setChatThreads(prev => ({
+      ...prev,
+      [targetNoteId]: [...(prev[targetNoteId] || [WELCOME_MESSAGE]), userMsg]
+    }));
     setChatInput('');
     setIsExecuting(true);
     setActiveRightTab('chat');
@@ -191,6 +235,7 @@ export default function App() {
     try {
       const result = await executeHybridAI(activeNote.content, 'chat_qa', isAirGapped, question);
       setLatestResult(result);
+      setResultsByNote(prev => ({ ...prev, [targetNoteId]: result }));
 
       const assistantMsg: ChatMessage = {
         id: `asst-${Date.now()}`,
@@ -201,7 +246,10 @@ export default function App() {
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
       };
 
-      setChatMessages(prev => [...prev, assistantMsg]);
+      setChatThreads(prev => ({
+        ...prev,
+        [targetNoteId]: [...(prev[targetNoteId] || [WELCOME_MESSAGE]), assistantMsg]
+      }));
 
       if (result.telemetry.tokensSaved > 0) {
         setCumulativeSavings(prev => ({
@@ -211,15 +259,18 @@ export default function App() {
       }
     } catch (err) {
       console.error(err);
-      setChatMessages(prev => [
+      setChatThreads(prev => ({
         ...prev,
-        {
-          id: `err-${Date.now()}`,
-          role: 'assistant',
-          content: 'Error processing sovereign query. Please try again.',
-          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-        }
-      ]);
+        [targetNoteId]: [
+          ...(prev[targetNoteId] || [WELCOME_MESSAGE]),
+          {
+            id: `err-${Date.now()}`,
+            role: 'assistant',
+            content: 'Error processing sovereign query. Please try again.',
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          }
+        ]
+      }));
     } finally {
       setIsExecuting(false);
     }
@@ -263,8 +314,9 @@ ${activeNote.content}
   };
 
   const handleCopyOutput = () => {
-    if (!latestResult) return;
-    navigator.clipboard.writeText(latestResult.output);
+    const resultToCopy = activeResult || latestResult;
+    if (!resultToCopy) return;
+    navigator.clipboard.writeText(resultToCopy.output);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -458,7 +510,19 @@ ${activeNote.content}
                 placeholder="Note Title..."
               />
               <div className="flex items-center gap-3 mt-1 text-xs text-slate-400">
-                <span>Category: <strong className="text-slate-300">{activeNote.category}</strong></span>
+                <label className="flex items-center gap-1.5">
+                  <span>Category:</span>
+                  <select
+                    value={activeNote.category}
+                    onChange={e => handleUpdateCategory(e.target.value as VaultNote['category'])}
+                    className="bg-slate-900 border border-slate-700/80 rounded px-1.5 py-0.5 text-xs font-semibold text-slate-200 focus:outline-none focus:border-emerald-500/50 cursor-pointer"
+                  >
+                    <option value="Medical/HIPAA">Medical/HIPAA</option>
+                    <option value="Corporate/M&A">Corporate/M&A</option>
+                    <option value="Academic/Research">Academic/Research</option>
+                    <option value="Personal">Personal</option>
+                  </select>
+                </label>
                 <span>•</span>
                 <span>Sensitivity Score: <strong className="text-emerald-400 font-mono">{activeNote.sensitivityScore}</strong></span>
               </div>
@@ -570,34 +634,37 @@ ${activeNote.content}
               <button
                 disabled={isExecuting}
                 onClick={() => setActiveRightTab('chat')}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 text-xs font-semibold transition"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 text-xs font-semibold transition disabled:opacity-50"
               >
                 <MessageSquare className="w-3.5 h-3.5 text-indigo-400" />
                 <span>Ask Note (Chat)</span>
               </button>
 
               <button
-                disabled={isExecuting}
+                disabled={isExecuting || !hasContent}
                 onClick={() => handleRunAi('summarize')}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-xs font-semibold transition disabled:opacity-50"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-xs font-semibold transition disabled:opacity-40 disabled:cursor-not-allowed"
+                title={!hasContent ? 'Add note content first' : 'Generate on-device summary'}
               >
                 <Zap className="w-3.5 h-3.5 text-emerald-400" />
                 <span>On-Device Summary (Nano)</span>
               </button>
 
               <button
-                disabled={isExecuting}
+                disabled={isExecuting || !hasContent}
                 onClick={() => handleRunAi('flashcards')}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-xs font-semibold transition disabled:opacity-50"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-xs font-semibold transition disabled:opacity-40 disabled:cursor-not-allowed"
+                title={!hasContent ? 'Add note content first' : 'Generate local flashcards'}
               >
                 <FileText className="w-3.5 h-3.5 text-emerald-400" />
                 <span>Local Flashcards</span>
               </button>
 
               <button
-                disabled={isExecuting}
+                disabled={isExecuting || !hasContent}
                 onClick={() => handleRunAi('audit_pii')}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs font-semibold transition disabled:opacity-50"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs font-semibold transition disabled:opacity-40 disabled:cursor-not-allowed"
+                title={!hasContent ? 'Add note content first' : 'Audit quarantined PII entities'}
               >
                 <ShieldCheck className="w-3.5 h-3.5 text-blue-400" />
                 <span>Audit PII Shield</span>
@@ -606,14 +673,14 @@ ${activeNote.content}
 
             {/* Cloud Escalation Action */}
             <button
-              disabled={isExecuting || isAirGapped}
+              disabled={isExecuting || isAirGapped || !hasContent}
               onClick={() => handleRunAi('deep_synthesis')}
               className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition border ${
-                isAirGapped
+                isAirGapped || !hasContent
                   ? 'bg-slate-800/40 border-slate-800 text-slate-500 cursor-not-allowed'
                   : 'bg-blue-600 hover:bg-blue-500 text-white border-blue-500 shadow-md shadow-blue-500/20'
               }`}
-              title={isAirGapped ? 'Turn off Air-Gap mode to escalate to cloud' : 'Escalate to Gemini Flash'}
+              title={!hasContent ? 'Add note content first' : isAirGapped ? 'Turn off Air-Gap mode to escalate to cloud' : 'Escalate to Gemini Flash'}
             >
               <Cloud className="w-3.5 h-3.5" />
               <span>Escalate to Gemini Flash (Firebase)</span>
@@ -651,7 +718,7 @@ ${activeNote.content}
               </button>
             </div>
 
-            {activeRightTab === 'output' && latestResult && (
+            {activeRightTab === 'output' && activeResult && (
               <button
                 onClick={handleCopyOutput}
                 className="flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-200 transition"
@@ -678,7 +745,7 @@ ${activeNote.content}
 
               {/* Chat Message Stream */}
               <div className="flex-1 p-3 overflow-y-auto space-y-3 font-sans text-xs">
-                {chatMessages.map((msg) => (
+                {activeChatMessages.map((msg) => (
                   <div
                     key={msg.id}
                     className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
@@ -688,6 +755,7 @@ ${activeNote.content}
                         <>
                           <span className="text-[10px] text-slate-500">{msg.timestamp}</span>
                           <span className="text-[10px] font-semibold text-slate-400">You</span>
+                          <User className="w-3 h-3 text-slate-400" />
                         </>
                       ) : (
                         <>
@@ -719,7 +787,7 @@ ${activeNote.content}
                 ))}
 
                 {/* Suggested Questions */}
-                {chatMessages.length <= 2 && (
+                {hasContent && activeChatMessages.length <= 1 && (
                   <div className="p-3 my-2 bg-slate-950/60 border border-slate-800/80 rounded-xl space-y-2">
                     <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-400">
                       <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
@@ -741,6 +809,12 @@ ${activeNote.content}
                   </div>
                 )}
 
+                {!hasContent && (
+                  <div className="p-3 my-2 bg-slate-950/60 border border-dashed border-slate-800 rounded-xl text-[11px] text-slate-400 text-center">
+                    Type or paste confidential text in the editor on the left first to start asking questions about it.
+                  </div>
+                )}
+
                 {/* Loading indicator */}
                 {isExecuting && (
                   <div className="flex items-center gap-2 p-3 bg-slate-900/70 border border-emerald-500/20 rounded-xl text-xs text-slate-400 font-mono">
@@ -748,6 +822,7 @@ ${activeNote.content}
                     <span>Processing sovereign query on {isAirGapped ? 'local device' : 'Gemini 2.0 Flash'}...</span>
                   </div>
                 )}
+                <div ref={chatEndRef} />
               </div>
 
               {/* Chat Input Bar */}
@@ -759,13 +834,13 @@ ${activeNote.content}
                   type="text"
                   value={chatInput}
                   onChange={(e) => setChatInput(e.target.value)}
-                  placeholder="Ask a confidential question about this note..."
-                  disabled={isExecuting}
-                  className="flex-1 bg-slate-900/90 border border-slate-700/80 focus:border-emerald-500/50 rounded-lg px-3 py-2 text-xs text-slate-200 placeholder-slate-500 focus:outline-none"
+                  placeholder={hasContent ? 'Ask a confidential question about this note...' : 'Add note content first to ask questions...'}
+                  disabled={isExecuting || !hasContent}
+                  className="flex-1 bg-slate-900/90 border border-slate-700/80 focus:border-emerald-500/50 rounded-lg px-3 py-2 text-xs text-slate-200 placeholder-slate-500 focus:outline-none disabled:opacity-50"
                 />
                 <button
                   type="submit"
-                  disabled={isExecuting || !chatInput.trim()}
+                  disabled={isExecuting || !chatInput.trim() || !hasContent}
                   className="p-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white transition flex items-center justify-center flex-shrink-0"
                   title="Send question"
                 >
@@ -777,26 +852,26 @@ ${activeNote.content}
             /* TAB 2: ACTION OUTPUT & TELEMETRY */
             <div className="flex-1 flex flex-col overflow-hidden">
               {/* Active Engine Badge & Real Measured Benchmarks */}
-              {latestResult && (
+              {activeResult && (
                 <div className="p-3 bg-slate-900/80 border-b border-slate-800">
                   <div className="flex items-center justify-between mb-2">
                     <span className="text-[10px] uppercase font-bold text-slate-400">Execution Hardware</span>
                     <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                      latestResult.telemetry.engine.includes('FLASH')
+                      activeResult.telemetry.engine.includes('FLASH')
                         ? 'bg-blue-500/20 text-blue-300 border-blue-500/40'
                         : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
                     }`}>
-                      {latestResult.telemetry.engine}
+                      {activeResult.telemetry.engine}
                     </span>
                   </div>
                   <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
                     <div className="bg-slate-950 p-2 rounded border border-slate-800">
                       <span className="text-slate-500 block text-[9px]">CLOCK LATENCY</span>
-                      <span className="font-bold text-emerald-400">{latestResult.telemetry.latencyMs}ms</span>
+                      <span className="font-bold text-emerald-400">{activeResult.telemetry.latencyMs}ms</span>
                     </div>
                     <div className="bg-slate-950 p-2 rounded border border-slate-800">
                       <span className="text-slate-500 block text-[9px]">SAVED TOKENS</span>
-                      <span className="font-bold text-amber-400">+{latestResult.telemetry.tokensSaved}</span>
+                      <span className="font-bold text-amber-400">+{activeResult.telemetry.tokensSaved}</span>
                     </div>
                   </div>
                 </div>
@@ -810,9 +885,9 @@ ${activeNote.content}
                     <p className="text-xs font-semibold">Executing sovereign hybrid task...</p>
                     <span className="text-[10px] text-slate-500 font-mono">Probing hardware and quarantine buffers</span>
                   </div>
-                ) : latestResult ? (
+                ) : activeResult ? (
                   <div className="space-y-3 whitespace-pre-wrap text-slate-200">
-                    {latestResult.output}
+                    {activeResult.output}
                   </div>
                 ) : (
                   <div className="h-full flex flex-col items-center justify-center text-slate-500 text-center p-6 space-y-2">
@@ -824,13 +899,13 @@ ${activeNote.content}
               </div>
 
               {/* Cryptographic SHA-256 Proof Banner */}
-              {latestResult && (
+              {activeResult && (
                 <div className="p-3 border-t border-slate-800 bg-slate-950 text-[10px] font-mono text-slate-400 flex items-center justify-between">
                   <span className="flex items-center gap-1">
                     <Hash className="w-3 h-3 text-emerald-400" />
                     Proof Hash:
                   </span>
-                  <span className="text-slate-300 truncate max-w-[180px]">{latestResult.rawPayloadHash}</span>
+                  <span className="text-slate-300 truncate max-w-[180px]">{activeResult.rawPayloadHash}</span>
                 </div>
               )}
             </div>

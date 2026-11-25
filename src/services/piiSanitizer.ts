@@ -64,20 +64,7 @@ export function sanitizeAndPseudonymize(rawText: string): SanitizeResult {
     }
   }
 
-  // 5. Dynamic NER: Honorifics
-  const honorificRegex = /\b(?:Dr\.|Doctor|Prof\.|Professor|Mr\.|Ms\.|Mrs\.)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)/g;
-  let match: RegExpExecArray | null;
-  while ((match = honorificRegex.exec(rawText)) !== null) {
-    registerToken(match[0], 'NAME', 'CLINICIAN');
-  }
-
-  // 6. Dynamic NER: Labeled Person Fields
-  const labeledPersonRegex = /\b(?:Patient(?:\s+Name)?|Attending(?:\s+Physician)?|Lead(?:\s+Sponsor|\s+Counsel|\s+Negotiator)?|Contact|Client|Subject|Author|User)\s*[:—–-]\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)/g;
-  while ((match = labeledPersonRegex.exec(rawText)) !== null) {
-    registerToken(match[1], 'NAME', 'PERSON');
-  }
-
-  // 7. Known institutions & medical systems
+  // 5. Known institutions & medical systems (run before labeled-field NER so entities keep specific tags)
   const institutionalEntities = [
     { name: 'Mount Zion Comprehensive Cancer Center', replacement: '[REGIONAL_HOSPITAL_SYS]', type: 'MEDICAL' as const },
     { name: 'Stanford Neurosurgical Oncology', replacement: '[TIER1_RESEARCH_CLINIC]', type: 'MEDICAL' as const },
@@ -91,6 +78,21 @@ export function sanitizeAndPseudonymize(rawText: string): SanitizeResult {
     if (workingText.includes(item.name)) {
       workingText = workingText.split(item.name).join(item.replacement);
       tokens.push({ original: item.name, replacement: item.replacement, type: item.type });
+    }
+  }
+
+  // 6. Dynamic NER: Honorifics
+  const honorificRegex = /\b(?:Dr\.|Doctor|Prof\.|Professor|Mr\.|Ms\.|Mrs\.)\s+([A-Z][a-zA-Z'-]+(?:\s+[A-Z][a-zA-Z'-]+)+)/g;
+  let match: RegExpExecArray | null;
+  while ((match = honorificRegex.exec(workingText)) !== null) {
+    registerToken(match[0], 'NAME', 'CLINICIAN');
+  }
+
+  // 7. Dynamic NER: Labeled Person Fields
+  const labeledPersonRegex = /\b(?:Patient(?:\s+Name)?|Attending(?:\s+Physician)?|Managing\s+Director|Lead(?:\s+Sponsor|\s+Counsel|\s+Negotiator|\s+Researcher)?|Contact|Client|Subject|Author|User)\s*[:—–-]\s*([A-Z][a-zA-Z'-]+(?:\s+[A-Z][a-zA-Z'-]+)+)/g;
+  while ((match = labeledPersonRegex.exec(rawText)) !== null) {
+    if (workingText.includes(match[1])) {
+      registerToken(match[1], 'NAME', 'PERSON');
     }
   }
 

@@ -116,9 +116,15 @@ export async function executeHybridAI(
     // Cloud Escalation via Firebase AI Logic Gateway
     engine = 'CLOUD_FLASH_FIREBASE';
     if (actionType === 'chat_qa' && customQuestion) {
-      const sanitizedQuestion = sanitizeAndPseudonymize(customQuestion).sanitizedText;
-      const rawCloudResponse = await queryCloudGeminiFlash(sanitizedText, 'chat_qa', sanitizedQuestion);
-      output = rehydrateText(rawCloudResponse, tokens);
+      const qSanitized = sanitizeAndPseudonymize(customQuestion);
+      const mergedTokens = [...tokens];
+      for (const qt of qSanitized.tokens) {
+        if (!mergedTokens.some(t => t.replacement === qt.replacement)) {
+          mergedTokens.push(qt);
+        }
+      }
+      const rawCloudResponse = await queryCloudGeminiFlash(sanitizedText, 'chat_qa', qSanitized.sanitizedText);
+      output = rehydrateText(rawCloudResponse, mergedTokens);
     } else {
       const taskKey = noteContent.toLowerCase().includes('acquisition') || noteContent.toLowerCase().includes('valuation') 
         ? 'ma_analysis' 
