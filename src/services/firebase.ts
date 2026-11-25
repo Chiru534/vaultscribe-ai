@@ -52,7 +52,7 @@ function dynamicCloudFallback(sanitizedPrompt: string, taskType: string, customQ
       : 'No direct line match found in the pseudonymized context.';
 
     return `### [Cloud Gateway Fallback — Pseudonymized Synthesis]
-*(Firebase AI Logic API disabled or unreachable on vaultscribe-ai-8428c; synthesized over sanitized payload without PII leakage)*
+*(Cloud endpoint pending App Check or temporarily busy on vaultscribe-ai-8428c; synthesized over sanitized payload without PII leakage)*
 
 **Inquiry:** ${customQuestion}
 
@@ -71,14 +71,14 @@ ${body}`;
     : '1. Document validated under zero-knowledge PII quarantine.';
 
   return `### [Cloud Gateway Fallback — Structured Synthesis]
-*(Firebase AI Logic API disabled or unreachable on vaultscribe-ai-8428c; synthesized over sanitized payload)*
+*(Cloud endpoint pending App Check or temporarily busy on vaultscribe-ai-8428c; synthesized over sanitized payload)*
 
 ${points}`;
 }
 
 /**
  * Executes Cloud Gemini Flash via Firebase AI Logic Gateway.
- * Attempts a real call through the official Firebase AI Logic SDK first.
+ * Tries Gemini 3.8 Flash first, then falls back to Gemini 2.5 Flash on transient 500/503 demand spikes.
  */
 export async function queryCloudGeminiFlash(sanitizedPrompt: string, taskType: string, customQuestion?: string): Promise<string> {
   const prompt = customQuestion
@@ -100,19 +100,25 @@ Never attempt to identify real individuals; preserve any bracketed tokens like [
 CONTENT:
 ${sanitizedPrompt}`;
 
-  try {
-    const model = getGenerativeModel(ai, { model: 'gemini-3.8-flash' });
-    const result = await Promise.race([
-      model.generateContent(prompt),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Firebase AI Logic timeout')), 15000))
-    ]);
-    const text = result.response.text();
-    if (text && text.trim().length > 0) {
-      return `### [Cloud Gemini 3.8 Flash via Firebase AI Logic — Live]\n*(Firebase Project: vaultscribe-ai-8428c | Model: gemini-3.8-flash)*\n\n${text}`;
+  for (const modelName of ['gemini-3.8-flash', 'gemini-2.5-flash']) {
+    try {
+      const model = getGenerativeModel(ai, { model: modelName });
+      const result = await Promise.race([
+        model.generateContent(prompt),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Firebase AI Logic timeout')), 12000))
+      ]);
+      const text = result.response.text();
+      if (text && text.trim().length > 0) {
+        return `### [Cloud ${modelName} via Firebase AI Logic — Live]\n*(Firebase Project: vaultscribe-ai-8428c | Model: ${modelName})*\n\n${text}`;
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.info(`[VaultScribe] Firebase AI Logic (${modelName}) fallback/retry:`, msg);
+      if (msg.includes('App Check') || msg.includes('401') || msg.includes('PERMISSION_DENIED')) {
+        break;
+      }
     }
-    throw new Error('Empty response from Firebase AI Logic');
-  } catch (err) {
-    console.info('[VaultScribe] Live Firebase AI Logic call bypassed/pending, running dynamic cloud fallback:', err);
-    return dynamicCloudFallback(sanitizedPrompt, taskType, customQuestion);
   }
+
+  return dynamicCloudFallback(sanitizedPrompt, taskType, customQuestion);
 }
