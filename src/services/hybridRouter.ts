@@ -116,7 +116,11 @@ export async function executeHybridAI(
     // Cloud Escalation via Firebase AI Logic Gateway
     engine = 'CLOUD_FLASH_FIREBASE';
     if (actionType === 'chat_qa' && customQuestion) {
-      const qSanitized = sanitizeAndPseudonymize(customQuestion);
+      let preMaskedQuestion = customQuestion;
+      for (const t of tokens) {
+        preMaskedQuestion = preMaskedQuestion.split(t.original).join(t.replacement);
+      }
+      const qSanitized = sanitizeAndPseudonymize(preMaskedQuestion);
       const mergedTokens = [...tokens];
       for (const qt of qSanitized.tokens) {
         if (!mergedTokens.some(t => t.replacement === qt.replacement)) {

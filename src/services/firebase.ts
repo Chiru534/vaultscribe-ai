@@ -82,9 +82,9 @@ ${points}`;
  */
 export async function queryCloudGeminiFlash(sanitizedPrompt: string, taskType: string, customQuestion?: string): Promise<string> {
   const prompt = customQuestion
-    ? `You are VaultScribe AI's sovereign reasoning engine powered by Gemini 2.0 Flash via Firebase AI Logic.
+    ? `You are VaultScribe AI's sovereign reasoning engine powered by Gemini 3.8 Flash via Firebase AI Logic.
 Answer the user's specific question based strictly on the provided pseudonymized note content.
-Never attempt to unmask bracketed tokens (e.g. [PATIENT_1], [DOCTOR_1], [SSN_1], [VALUE_1]); treat them as opaque identifiers.
+Never attempt to unmask bracketed tokens (e.g. [PERSON_6066], [CLINICIAN_D2DC], [SSN_1C1E], [PHONE_7F3A], [REGIONAL_HOSPITAL_SYS]); treat them as opaque identifiers and preserve those exact bracketed tokens verbatim when referencing them.
 
 CONTEXT:
 ${sanitizedPrompt}
@@ -93,22 +93,22 @@ USER QUESTION:
 ${customQuestion}
 
 Provide a direct, clear, and professional response.`
-    : `You are VaultScribe AI's cloud reasoning engine. Task type: ${taskType}.
+    : `You are VaultScribe AI's cloud reasoning engine powered by Gemini 3.8 Flash via Firebase AI Logic. Task type: ${taskType}.
 Analyze the following pseudonymized (privacy-safe) note content and produce a concise, structured synthesis.
-Never attempt to identify real individuals; treat bracketed tokens like [PATIENT_7A3F] as opaque identifiers.
+Never attempt to identify real individuals; preserve any bracketed tokens like [PERSON_6066] or [CLINICIAN_D2DC] verbatim when referencing entities.
 
 CONTENT:
 ${sanitizedPrompt}`;
 
   try {
-    const model = getGenerativeModel(ai, { model: 'gemini-2.0-flash' });
+    const model = getGenerativeModel(ai, { model: 'gemini-3.8-flash' });
     const result = await Promise.race([
       model.generateContent(prompt),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Firebase AI Logic timeout')), 10000))
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Firebase AI Logic timeout')), 15000))
     ]);
     const text = result.response.text();
     if (text && text.trim().length > 0) {
-      return `### [Cloud Gemini 2.0 Flash via Firebase AI Logic — Live]\n*(Firebase Project: vaultscribe-ai-8428c | Model: gemini-2.0-flash | App Check: Verified)*\n\n${text}`;
+      return `### [Cloud Gemini 3.8 Flash via Firebase AI Logic — Live]\n*(Firebase Project: vaultscribe-ai-8428c | Model: gemini-3.8-flash)*\n\n${text}`;
     }
     throw new Error('Empty response from Firebase AI Logic');
   } catch (err) {
