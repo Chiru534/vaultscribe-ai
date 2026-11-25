@@ -48,19 +48,19 @@ export function sanitizeAndPseudonymize(rawText: string): SanitizeResult {
     registerToken(match, 'EMAIL', 'EMAIL');
   }
 
-  // 3. Phone numbers
-  const phoneRegex = /\b(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b/g;
+  // 3. Phone numbers (handle optional leading +country code properly without \b before +)
+  const phoneRegex = /(?:\+\d{1,3}[ \t.-]?|\b)\(?\d{3}\)?[ \t.-]?\d{3}[ \t.-]?\d{4}\b/g;
   const phoneMatches = rawText.match(phoneRegex) || [];
   for (const match of phoneMatches) {
-    registerToken(match, 'PHONE', 'PHONE');
+    registerToken(match.trim(), 'PHONE', 'PHONE');
   }
 
   // 4. Financial Figures
-  const financialRegex = /\$\d{1,3}(?:,\d{3})*(?:\.\d+)?(?:\s*(?:million|billion|M|B|USD|k))?/gi;
+  const financialRegex = /\$\d{1,3}(?:,\d{3})*(?:\.\d+)?(?:[ \t]*(?:million|billion|M|B|USD|k))?/gi;
   const finMatches = rawText.match(financialRegex) || [];
   for (const match of finMatches) {
     if (match.length > 3) {
-      registerToken(match, 'FINANCIAL', 'FINANCIAL');
+      registerToken(match.trim(), 'FINANCIAL', 'FINANCIAL');
     }
   }
 
@@ -81,15 +81,15 @@ export function sanitizeAndPseudonymize(rawText: string): SanitizeResult {
     }
   }
 
-  // 6. Dynamic NER: Honorifics
-  const honorificRegex = /\b(?:Dr\.|Doctor|Prof\.|Professor|Mr\.|Ms\.|Mrs\.)\s+([A-Z][a-zA-Z'-]+(?:\s+[A-Z][a-zA-Z'-]+)+)/g;
+  // 6. Dynamic NER: Honorifics (horizontal whitespace only so names never cross newlines)
+  const honorificRegex = /\b(?:Dr\.|Doctor|Prof\.|Professor|Mr\.|Ms\.|Mrs\.)[ \t]+([A-Z][a-zA-Z'-]+(?:[ \t]+[A-Z][a-zA-Z'-]+)+)/g;
   let match: RegExpExecArray | null;
   while ((match = honorificRegex.exec(workingText)) !== null) {
     registerToken(match[0], 'NAME', 'CLINICIAN');
   }
 
-  // 7. Dynamic NER: Labeled Person Fields
-  const labeledPersonRegex = /\b(?:Patient(?:\s+Name)?|Attending(?:\s+Physician)?|Managing\s+Director|Lead(?:\s+Sponsor|\s+Counsel|\s+Negotiator|\s+Researcher)?|Contact|Client|Subject|Author|User)\s*[:—–-]\s*([A-Z][a-zA-Z'-]+(?:\s+[A-Z][a-zA-Z'-]+)+)/g;
+  // 7. Dynamic NER: Labeled Person Fields (horizontal whitespace only so names never cross newlines)
+  const labeledPersonRegex = /\b(?:Patient(?:[ \t]+Name)?|Attending(?:[ \t]+Physician)?|Managing[ \t]+Director|Lead(?:[ \t]+Sponsor|[ \t]+Counsel|[ \t]+Negotiator|[ \t]+Researcher)?|Contact|Client|Subject|Author|User)[ \t]*[:—–-][ \t]*([A-Z][a-zA-Z'-]+(?:[ \t]+[A-Z][a-zA-Z'-]+)+)/g;
   while ((match = labeledPersonRegex.exec(rawText)) !== null) {
     if (workingText.includes(match[1])) {
       registerToken(match[1], 'NAME', 'PERSON');

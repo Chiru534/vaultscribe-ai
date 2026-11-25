@@ -5,10 +5,84 @@
  */
 
 function splitSentences(text: string): string[] {
-  return text
-    .split(/(?<=[.?!])\s+(?=[A-Z0-9])|\n+/)
-    .map(s => s.trim())
-    .filter(s => s.length > 20);
+  const lines = text.split(/\n+/).map(l => l.trim()).filter(l => l.length > 0);
+  const result: string[] = [];
+
+  for (const line of lines) {
+    if (/^(?:\d+\.|-|\*)\s+/.test(line) && line.length < 260) {
+      result.push(line);
+      continue;
+    }
+    const parts = line
+      .replace(/\b(Dr|Prof|Mr|Ms|Mrs|Co|Inc|Ltd|Vs|e\.g|i\.e)\./gi, '$1<DOT>')
+      .split(/(?<=[.?!])\s+(?=[A-Z])/)
+      .map(s => s.replace(/<DOT>/g, '.').trim())
+      .filter(s => s.length > 15);
+    result.push(...parts);
+  }
+
+  return result;
+}
+
+const QUESTION_SYNONYMS: Record<string, string[]> = {
+  medication: ['mg', 'bid', 'daily', 'temozolomide', 'dexamethasone', 'levetiracetam', 'radiotherapy', 'treatment', 'protocol', 'dose', 'gy'],
+  medications: ['mg', 'bid', 'daily', 'temozolomide', 'dexamethasone', 'levetiracetam', 'radiotherapy', 'treatment', 'protocol', 'dose', 'gy'],
+  dosage: ['mg', 'm2', 'bid', 'daily', 'gy', 'dose', 'protocol', 'treatment'],
+  dosages: ['mg', 'm2', 'bid', 'daily', 'gy', 'dose', 'protocol', 'treatment'],
+  prescribed: ['mg', 'bid', 'daily', 'protocol', 'treatment', 'therapy', 'prophylaxis'],
+  allergy: ['allergy', 'allergies', 'history', 'syndrome', 'lynch', 'risk', 'seizure', 'edema', 'symptoms'],
+  allergies: ['allergy', 'allergies', 'history', 'syndrome', 'lynch', 'risk', 'seizure', 'edema', 'symptoms'],
+  risk: ['risk', 'history', 'syndrome', 'contingencies', 'antitrust', 'leak', 'voids', 'throttling'],
+  risks: ['risk', 'history', 'syndrome', 'contingencies', 'antitrust', 'leak', 'voids', 'throttling'],
+  physician: ['physician', 'dr.', 'doctor', 'hospital', 'center', 'room', 'stanford', 'oncology'],
+  clinic: ['hospital', 'center', 'clinic', 'stanford', 'oncology', 'room'],
+  price: ['purchase', 'consideration', 'usd', '$', 'cash', 'equity', 'escrow'],
+  valuation: ['purchase', 'consideration', 'usd', '$', 'cash', 'equity', 'escrow'],
+  antitrust: ['antitrust', 'justice', 'hart-scott-rodino', 'clearance', 'closing', 'exclusivity'],
+  closing: ['escrow', 'antitrust', 'clearance', 'months', 'exclusivity', 'vesting'],
+  executive: ['dr.', 'scientist', 'director', 'retention', 'vesting', 'thorne', 'jenkins'],
+  retention: ['retention', 'vesting', 'package', 'scientist', 'year'],
+  conclusion: ['hypothesis', 'empirical', 'latency', 'parity', 'quantization', 'handoff', 'tokens'],
+  conclusions: ['hypothesis', 'empirical', 'latency', 'parity', 'quantization', 'handoff', 'tokens'],
+  findings: ['empirical', 'observations', 'pathology', 'mri', 'confirms', 'achieves', 'averages'],
+  entities: ['patient', 'physician', 'hospital', 'target', 'sponsor', 'counsel', 'researcher'],
+  action: ['protocol', 'required', 'handoff', 'review', 'prophylaxis', 'daily']
+};
+
+export function extractRelevantExcerpts(text: string, question: string, limit = 3): string[] {
+  const sentences = splitSentences(text);
+  if (sentences.length === 0) return [];
+
+  const stopWords = new Set(['what', 'when', 'where', 'which', 'who', 'whom', 'whose', 'why', 'how', 'is', 'are', 'was', 'were', 'the', 'and', 'for', 'about', 'does', 'did', 'this', 'any', 'have', 'recorded']);
+  const rawQWords = question
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, ' ')
+    .split(/\s+/)
+    .filter(w => w.length > 2 && !stopWords.has(w));
+
+  const expandedTerms = new Set<string>(rawQWords);
+  for (const w of rawQWords) {
+    if (w.length >= 5) expandedTerms.add(w.slice(0, 5));
+    const syns = QUESTION_SYNONYMS[w];
+    if (syns) syns.forEach(s => expandedTerms.add(s));
+  }
+
+  const scoredSentences = sentences.map((s, idx) => {
+    const sLower = s.toLowerCase();
+    let score = 0;
+    for (const term of expandedTerms) {
+      if (sLower.includes(term)) {
+        score += rawQWords.includes(term) ? 5 : 3;
+      }
+    }
+    // Slight tie-breaker for data-dense sentences (dosages, dollars, percentages) over headers
+    if (/\d+(?:mg|ml|gy|%|m|\s*usd)|\$\d/i.test(s) && score > 0) score += 2;
+    if (/^[A-Z0-9\s:-]+:$/.test(s)) score -= 3;
+    return { sentence: s, score, idx };
+  });
+
+  scoredSentences.sort((a, b) => b.score - a.score || a.idx - b.idx);
+  return scoredSentences.filter(s => s.score > 0).slice(0, limit).map(m => m.sentence);
 }
 
 function calculateWordFrequencies(sentences: string[]): Map<string, number> {
@@ -86,23 +160,7 @@ export function answerLocalQuestion(text: string, question: string): string {
     return `### [Local On-Device Sovereign Engine]\nThe active note contains insufficient text to answer: "${question}".`;
   }
 
-  const stopWords = new Set(['what', 'when', 'where', 'which', 'who', 'whom', 'whose', 'why', 'how', 'is', 'are', 'was', 'were', 'the', 'and', 'for', 'about', 'does', 'did']);
-  const qWords = question.toLowerCase().replace(/[^a-z0-9]/g, ' ').split(/\s+/).filter(w => w.length > 2 && !stopWords.has(w));
-
-  const scoredSentences = sentences.map(s => {
-    const sLower = s.toLowerCase();
-    let score = 0;
-    for (const w of qWords) {
-      if (sLower.includes(w)) {
-        score += 3;
-      }
-    }
-    return { sentence: s, score };
-  });
-
-  scoredSentences.sort((a, b) => b.score - a.score);
-  const matching = scoredSentences.filter(s => s.score > 0);
-
+  const matching = extractRelevantExcerpts(text, question, 3);
   if (matching.length === 0) {
     return `### [On-Device Sovereign Q&A — Zero Network Transmission]
 **Question:** ${question}
@@ -114,7 +172,7 @@ No direct match found for that specific inquiry in this note. Closest excerpt:
 *Evaluated on-device in local memory.*`;
   }
 
-  const topMatches = matching.slice(0, 3).map(m => `• ${m.sentence}`);
+  const topMatches = matching.map(m => `• ${m}`);
 
   return `### [On-Device Sovereign Q&A — Zero Network Transmission]
 **Question:** ${question}

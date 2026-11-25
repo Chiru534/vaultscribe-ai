@@ -299,7 +299,7 @@ Category: ${activeNote.category}
 Sensitivity: ${activeNote.sensitivityScore}
 SHA-256 Provenance Seal: ${rawHash}
 Exported At: ${new Date().toISOString()}
-Governance: Client-Side Encrypted (IndexedDB AES-GCM)
+Governance: Local IndexedDB Sovereign Sandbox (SHA-256 Sealed)
 ---
 
 ${activeNote.content}
@@ -367,19 +367,19 @@ ${activeNote.content}
 
           <button
             onClick={() => setShowDiagModal(true)}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition whitespace-nowrap"
             title="Inspect Client Hardware & Runtime Capabilities"
           >
-            <Activity className="w-3.5 h-3.5 text-emerald-400" />
+            <Activity className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
             <span>Hardware Probe</span>
           </button>
         </div>
 
         {/* AIR-GAP FLIGHT MODE TOGGLE */}
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 shrink-0">
           <button
             onClick={() => setIsAirGapped(!isAirGapped)}
-            className={`flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all border shadow-sm ${
+            className={`flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all border shadow-sm whitespace-nowrap ${
               isAirGapped 
                 ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 shadow-emerald-500/10'
                 : 'bg-amber-500/15 border-amber-500/40 text-amber-300 shadow-amber-500/10'
@@ -406,7 +406,7 @@ ${activeNote.content}
       <div className="flex-1 flex overflow-hidden">
         
         {/* LEFT SIDEBAR: NOTES & VECTOR SEARCH */}
-        <aside className="w-80 border-r border-slate-800 bg-[#0D131F] flex flex-col flex-shrink-0">
+        <aside className="w-72 xl:w-80 border-r border-slate-800 bg-[#0D131F] flex flex-col flex-shrink-0">
           
           <div className="p-3 border-b border-slate-800 space-y-2">
             <div className="flex items-center justify-between">
@@ -492,16 +492,16 @@ ${activeNote.content}
               <span className="w-2 h-2 rounded-full bg-emerald-400" />
               IndexedDB Persisted
             </span>
-            <span className="font-mono text-[10px] text-slate-500">AES-GCM Safe</span>
+            <span className="font-mono text-[10px] text-slate-500">Local Sandbox</span>
           </div>
         </aside>
 
         {/* CENTER: NOTE EDITOR & PII SHIELD INSPECTOR */}
-        <main className="flex-1 flex flex-col bg-[#0B0F17] overflow-hidden">
+        <main className="flex-1 min-w-0 flex flex-col bg-[#0B0F17] overflow-hidden">
           
           {/* Note Editor Header */}
-          <div className="p-4 border-b border-slate-800 flex items-center justify-between bg-slate-900/30">
-            <div className="flex-1 mr-4">
+          <div className="p-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-900/30">
+            <div className="flex-1 min-w-[200px]">
               <input
                 type="text"
                 value={activeNote.title}
@@ -509,7 +509,7 @@ ${activeNote.content}
                 className="w-full text-base font-bold bg-transparent border-0 text-white focus:outline-none focus:ring-0 placeholder-slate-600"
                 placeholder="Note Title..."
               />
-              <div className="flex items-center gap-3 mt-1 text-xs text-slate-400">
+              <div className="flex items-center gap-3 mt-1 text-xs text-slate-400 flex-wrap">
                 <label className="flex items-center gap-1.5">
                   <span>Category:</span>
                   <select
@@ -528,12 +528,12 @@ ${activeNote.content}
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 flex-wrap">
               {/* Toggle Editor Mode */}
-              <div className="flex bg-slate-950 p-0.5 rounded-lg border border-slate-800 text-xs">
+              <div className="flex bg-slate-950 p-0.5 rounded-lg border border-slate-800 text-[11px]">
                 <button
                   onClick={() => setEditorMode('raw')}
-                  className={`px-2.5 py-1 rounded-md font-medium transition ${
+                  className={`px-2 py-1 rounded-md font-medium transition whitespace-nowrap ${
                     editorMode === 'raw' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
@@ -541,29 +541,29 @@ ${activeNote.content}
                 </button>
                 <button
                   onClick={() => setEditorMode('shield')}
-                  className={`px-2.5 py-1 rounded-md font-medium transition flex items-center gap-1 ${
+                  className={`px-2 py-1 rounded-md font-medium transition flex items-center gap-1 whitespace-nowrap ${
                     editorMode === 'shield' ? 'bg-emerald-600/30 text-emerald-300 border border-emerald-500/30' : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  <Shield className="w-3 h-3 text-emerald-400" />
-                  PII Inspector View
+                  <Shield className="w-3 h-3 text-emerald-400 shrink-0" />
+                  <span>PII Inspector View</span>
                 </button>
               </div>
 
               {/* Wire Diff Audit Button */}
               <button
                 onClick={handleOpenWireDiff}
-                className="flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition"
+                className="flex items-center gap-1 text-[11px] font-medium px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition whitespace-nowrap"
               >
-                <Eye className="w-3.5 h-3.5 text-blue-400" />
+                <Eye className="w-3.5 h-3.5 text-blue-400 shrink-0" />
                 <span>Wire Diff</span>
               </button>
 
               {/* Export Button */}
               <button
                 onClick={handleExportDossier}
-                className="flex items-center gap-1 text-xs font-medium p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition"
-                title="Export Encrypted Dossier with SHA-256 Provenance Seal"
+                className="flex items-center gap-1 text-xs font-medium p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition shrink-0"
+                title="Export Dossier with SHA-256 Provenance Seal"
               >
                 <Download className="w-4 h-4 text-emerald-400" />
               </button>
@@ -689,7 +689,7 @@ ${activeNote.content}
         </main>
 
         {/* RIGHT PANEL: SOVEREIGN CHAT & ACTION OUTPUT */}
-        <aside className="w-96 border-l border-slate-800 bg-[#0D131F] flex flex-col flex-shrink-0">
+        <aside className="w-80 xl:w-96 border-l border-slate-800 bg-[#0D131F] flex flex-col flex-shrink-0">
           
           {/* TOP TAB CONTROLS */}
           <div className="p-3 border-b border-slate-800 flex items-center justify-between bg-slate-900/60">

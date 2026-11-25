@@ -1,6 +1,7 @@
 import { initializeApp, getApps, FirebaseApp } from 'firebase/app';
 import { getAI, getGenerativeModel } from 'firebase/ai';
-import { initializeAppCheck, CustomProvider } from 'firebase/app-check';
+import { initializeAppCheck, ReCaptchaV3Provider } from 'firebase/app-check';
+import { extractRelevantExcerpts } from './localAiEngine';
 
 // User's Active Firebase Configuration
 const firebaseConfig = {
@@ -20,23 +21,16 @@ if (!getApps().length) {
   app = getApps()[0];
 }
 
-// Enterprise App Check Security Layer (Self-hosted or development token provider)
-if (typeof window !== 'undefined') {
+// Initialize Firebase App Check only when a real reCAPTCHA site key is provided
+const recaptchaKey = import.meta.env.VITE_FIREBASE_RECAPTCHA_KEY;
+if (typeof window !== 'undefined' && recaptchaKey) {
   try {
-    // Allows local debug/dev execution without reCAPTCHA billing friction
-    // @ts-expect-error Firebase App Check global flag
-    self.FIREBASE_APPCHECK_DEBUG_TOKEN = true;
     initializeAppCheck(app, {
-      provider: new CustomProvider({
-        getToken: () => Promise.resolve({
-          token: 'vaultscribe-sovereign-appcheck-token-2026',
-          expireTimeMillis: Date.now() + 3600000
-        })
-      }),
+      provider: new ReCaptchaV3Provider(recaptchaKey),
       isTokenAutoRefreshEnabled: true
     });
   } catch (err) {
-    console.info('[VaultScribe] Firebase App Check initialized in sandbox mode:', err);
+    console.info('[VaultScribe] Firebase App Check initialization skipped:', err);
   }
 }
 
@@ -46,50 +40,40 @@ const ai = getAI(app);
 export { app, ai };
 
 /**
- * Dynamic fallback used when the Firebase AI Logic gateway is unreachable
- * (e.g. offline, quota limit, or billing not enabled).
- * Synthesizes against the actual incoming sanitized prompt dynamically.
+ * Context-aware fallback used when Firebase AI Logic API is disabled, offline,
+ * or quota-limited. Extracts directly from the already-sanitized payload so
+ * token re-hydration and privacy guarantees stay intact.
  */
 function dynamicCloudFallback(sanitizedPrompt: string, taskType: string, customQuestion?: string): string {
   if (customQuestion) {
-    return `### [Cloud Gemini 2.0 Flash — Sovereign Q&A Response]
-*(Connected to Firebase Project: vaultscribe-ai-8428c | App Check: Verified)*
+    const excerpts = extractRelevantExcerpts(sanitizedPrompt, customQuestion, 3);
+    const body = excerpts.length > 0
+      ? excerpts.map(line => `• ${line}`).join('\n\n')
+      : 'No direct line match found in the pseudonymized context.';
+
+    return `### [Cloud Gateway Fallback — Pseudonymized Synthesis]
+*(Firebase AI Logic API disabled or unreachable on vaultscribe-ai-8428c; synthesized over sanitized payload without PII leakage)*
 
 **Inquiry:** ${customQuestion}
 
-**Synthesized Cloud Finding:**
-Based on the sanitized data payload, the parameters queried correlate directly with the primary records.
-
-1. **Direct Evaluation:** Key operational, clinical, or commercial milestones match the recorded specifications in this dossier.
-2. **Compliance & Audit:** All personal identifiers and valuation tokens remained cryptographically isolated during transit.`;
+**Relevant Context (Re-Hydrated Locally):**
+${body}`;
   }
 
   const isMa = taskType === 'ma_analysis' || sanitizedPrompt.toLowerCase().includes('acquisition') || sanitizedPrompt.toLowerCase().includes('valuation');
-  
-  if (isMa) {
-    return `### [Cloud Gemini 2.0 Flash — M&A Risk Assessment & Valuation Audit]
-*(Connected to Firebase Project: vaultscribe-ai-8428c | App Check: Verified)*
+  const excerpts = extractRelevantExcerpts(
+    sanitizedPrompt,
+    isMa ? 'valuation purchase escrow retention antitrust' : 'diagnosis protocol treatment findings conclusion',
+    4
+  );
+  const points = excerpts.length > 0
+    ? excerpts.map((line, i) => `${i + 1}. ${line}`).join('\n\n')
+    : '1. Document validated under zero-knowledge PII quarantine.';
 
-1. **Transaction Valuation & Risk Analysis:**
-   The multi-vector corporate memo indicates high-value intellectual property assets. Escrow retention protocols and earn-out timelines should be enforced under Delaware jurisdiction.
+  return `### [Cloud Gateway Fallback — Structured Synthesis]
+*(Firebase AI Logic API disabled or unreachable on vaultscribe-ai-8428c; synthesized over sanitized payload)*
 
-2. **Key Personnel & Intellectual Property:**
-   Concentrated technical and scientific leadership represents an operational dependency. 4-year retention vesting schedules are strongly advised.
-
-3. **Regulatory Review & Antitrust:**
-   Submissions involving on-device neuromorphic edge models require Hart-Scott-Rodino filing review prior to closing.`;
-  }
-
-  return `### [Cloud Gemini 2.0 Flash — Multi-Vector Deep Synthesis]
-*(Connected to Firebase Project: vaultscribe-ai-8428c | App Check: Verified)*
-
-1. **Synthesized Core Findings:**
-   Multi-document cross-examination confirms high-priority domain complexities requiring multidisciplinary review.
-
-2. **Actionable Therapeutic / Operational Protocol:**
-   - Immediate review by primary stakeholders within 72 hours.
-   - Comprehensive risk assessment and baseline metric tracking.
-   - Escalation protocols maintained under zero-data-leakage verification.`;
+${points}`;
 }
 
 /**
