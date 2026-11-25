@@ -67,19 +67,20 @@ export function extractRelevantExcerpts(text: string, question: string, limit = 
     if (syns) syns.forEach(s => expandedTerms.add(s));
   }
 
-  const scoredSentences = sentences.map((s, idx) => {
-    const sLower = s.toLowerCase();
-    let score = 0;
-    for (const term of expandedTerms) {
-      if (sLower.includes(term)) {
-        score += rawQWords.includes(term) ? 5 : 3;
+  const scoredSentences = sentences
+    .filter(s => !/^[A-Z0-9\s/&-]+:\s*$/.test(s)) // exclude pure ALL-CAPS section headers like "TREATMENT PROTOCOL:"
+    .map((s, idx) => {
+      const sLower = s.toLowerCase();
+      let score = 0;
+      for (const term of expandedTerms) {
+        if (sLower.includes(term)) {
+          score += rawQWords.includes(term) ? 5 : 3;
+        }
       }
-    }
-    // Slight tie-breaker for data-dense sentences (dosages, dollars, percentages) over headers
-    if (/\d+(?:mg|ml|gy|%|m|\s*usd)|\$\d/i.test(s) && score > 0) score += 2;
-    if (/^[A-Z0-9\s:-]+:$/.test(s)) score -= 3;
-    return { sentence: s, score, idx };
-  });
+      // Slight tie-breaker for data-dense sentences (dosages, dollars, percentages) over headers
+      if (/\d+(?:mg|ml|gy|%|m|\s*usd)|\$\d/i.test(s) && score > 0) score += 2;
+      return { sentence: s, score, idx };
+    });
 
   scoredSentences.sort((a, b) => b.score - a.score || a.idx - b.idx);
   return scoredSentences.filter(s => s.score > 0).slice(0, limit).map(m => m.sentence);
