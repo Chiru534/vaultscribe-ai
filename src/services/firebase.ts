@@ -99,7 +99,7 @@ export async function queryCloudGeminiFlash(
     ? `You are VaultScribe AI, a concise, accurate intelligence assistant.
 Answer the user's question strictly using the provided context.
 Rules:
-1. Respond directly and concisely using clean markdown (short paragraphs or `-` bullets).
+1. Respond directly and concisely using clean markdown (short paragraphs or "-" bullets).
 2. Do NOT add ASCII banners, fake system titles, or "Authorized Access Only" headers.
 3. Preserve bracketed privacy placeholders like [PERSON_6066], [CLINICIAN_D2DC], [SSN_1C1E], [PHONE_7F3A], or [REGIONAL_HOSPITAL_SYS] verbatim whenever referencing those entities.
 
@@ -109,7 +109,7 @@ ${historyBlock}
 USER QUESTION:
 ${customQuestion}`
     : `You are VaultScribe AI's deep synthesis engine (Task: ${taskType}).
-Produce a clear, executive-grade structured breakdown using markdown `###` section headings, concise `-` bullets, and `**bold**` key facts.
+Produce a clear, executive-grade structured breakdown using markdown "###" section headings, concise "-" bullets, and "**bold**" key facts.
 Do NOT invent fake ASCII banners or classification stamps. Preserve bracketed tokens like [PERSON_6066] verbatim whenever referencing entities.
 
 CONTENT:
