@@ -82,7 +82,7 @@ ${points}`;
  */
 export async function queryCloudGeminiFlash(sanitizedPrompt: string, taskType: string, customQuestion?: string): Promise<string> {
   const prompt = customQuestion
-    ? `You are VaultScribe AI's sovereign reasoning engine powered by Gemini 3.8 Flash via Firebase AI Logic.
+    ? `You are VaultScribe AI's sovereign reasoning engine powered by Gemini Flash via Firebase AI Logic.
 Answer the user's specific question based strictly on the provided pseudonymized note content.
 Never attempt to unmask bracketed tokens (e.g. [PERSON_6066], [CLINICIAN_D2DC], [SSN_1C1E], [PHONE_7F3A], [REGIONAL_HOSPITAL_SYS]); treat them as opaque identifiers and preserve those exact bracketed tokens verbatim when referencing them.
 
@@ -93,14 +93,14 @@ USER QUESTION:
 ${customQuestion}
 
 Provide a direct, clear, and professional response.`
-    : `You are VaultScribe AI's cloud reasoning engine powered by Gemini 3.8 Flash via Firebase AI Logic. Task type: ${taskType}.
+    : `You are VaultScribe AI's cloud reasoning engine powered by Gemini Flash via Firebase AI Logic. Task type: ${taskType}.
 Analyze the following pseudonymized (privacy-safe) note content and produce a concise, structured synthesis.
 Never attempt to identify real individuals; preserve any bracketed tokens like [PERSON_6066] or [CLINICIAN_D2DC] verbatim when referencing entities.
 
 CONTENT:
 ${sanitizedPrompt}`;
 
-  for (const modelName of ['gemini-3.8-flash', 'gemini-2.5-flash']) {
+  for (const modelName of ['gemini-3.5-flash-lite', 'gemini-3.8-flash']) {
     try {
       const model = getGenerativeModel(ai, { model: modelName });
       const result = await Promise.race([
@@ -114,9 +114,6 @@ ${sanitizedPrompt}`;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       console.info(`[VaultScribe] Firebase AI Logic (${modelName}) fallback/retry:`, msg);
-      if (msg.includes('App Check') || msg.includes('401') || msg.includes('PERMISSION_DENIED')) {
-        break;
-      }
     }
   }
 

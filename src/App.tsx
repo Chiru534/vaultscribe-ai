@@ -819,7 +819,7 @@ ${activeNote.content}
                 {isExecuting && (
                   <div className="flex items-center gap-2 p-3 bg-slate-900/70 border border-emerald-500/20 rounded-xl text-xs text-slate-400 font-mono">
                     <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-400" />
-                    <span>Processing sovereign query on {isAirGapped ? 'local device' : 'Gemini 3.8 Flash'}...</span>
+                    <span>Processing sovereign query on {isAirGapped ? 'local device' : 'Gemini Flash'}...</span>
                   </div>
                 )}
                 <div ref={chatEndRef} />
@@ -960,7 +960,7 @@ ${activeNote.content}
                   <Server className="w-4 h-4 text-emerald-400" />
                   Firebase AI Logic Project:
                 </span>
-                <span className="font-semibold text-blue-400">vaultscribe-ai-8428c (Gemini 3.8 Flash)</span>
+                <span className="font-semibold text-blue-400">vaultscribe-ai-8428c (Gemini 3.5 Flash Lite)</span>
               </div>
               <div className="flex items-center justify-between p-2.5 bg-slate-950 rounded border border-slate-800">
                 <span className="text-slate-400 flex items-center gap-2">
