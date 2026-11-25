@@ -107,7 +107,7 @@ function calculateWordFrequencies(sentences: string[]): Map<string, number> {
 export function generateLocalSummary(text: string): string {
   const sentences = splitSentences(text);
   if (sentences.length === 0) {
-    return `### [Local On-Device Sovereign Engine]\n• Note is too short for multi-sentence extraction. Total tokens: ~${Math.ceil(text.length / 4)}.`;
+    return `Note is too short for multi-sentence extraction (~${Math.ceil(text.length / 4)} tokens).`;
   }
 
   const wordFreq = calculateWordFrequencies(sentences);
@@ -117,69 +117,46 @@ export function generateLocalSummary(text: string): string {
     for (const w of words) {
       score += wordFreq.get(w) || 0;
     }
-    // Normalize by length
     return { sentence: s, score: score / Math.max(1, words.length) };
   });
 
   scoredSentences.sort((a, b) => b.score - a.score);
-  const topPoints = scoredSentences.slice(0, 4).map(item => `• ${item.sentence}`);
+  const topPoints = scoredSentences.slice(0, 4).map(item => `- ${item.sentence}`);
 
-  return `### [On-Device Sovereign Engine — Dynamic Extractive Summary]
-${topPoints.join('\n\n')}
-
-*Processed locally on client hardware. Zero cloud data transmission.*`;
+  return `### Key Extracted Highlights\n${topPoints.join('\n')}`;
 }
 
 export function generateLocalFlashcards(text: string): string {
   const sentences = splitSentences(text);
   if (sentences.length < 2) {
-    return `### [Local Flashcard Engine]\nAdd more content (at least 2 sentences) to generate structured review flashcards.`;
+    return `Add at least 2 sentences to generate structured study flashcards.`;
   }
 
   const cards: string[] = [];
   const keySentences = sentences.slice(0, 3);
 
   keySentences.forEach((s, idx) => {
-    // Extract key clauses
     const parts = s.split(/[:;,—–-]/).map(p => p.trim()).filter(p => p.length > 10);
     if (parts.length >= 2) {
-      cards.push(`**Card ${idx + 1}:**\n- **Question:** What are the key details regarding "${parts[0]}"?\n- **Answer:** ${parts.slice(1).join(' — ')}`);
+      cards.push(`#### Flashcard ${idx + 1}\n- **Q:** What are the key details regarding "${parts[0]}"?\n- **A:** ${parts.slice(1).join(' — ')}`);
     } else {
-      cards.push(`**Card ${idx + 1}:**\n- **Question:** What is noted about: "${s.slice(0, 40)}..."?\n- **Answer:** ${s}`);
+      cards.push(`#### Flashcard ${idx + 1}\n- **Q:** What is noted about "${s.slice(0, 48)}..."?\n- **A:** ${s}`);
     }
   });
 
-  return `### [On-Device Flashcards — Generated Dynamically]
-${cards.join('\n\n')}
-
-*Generated in browser memory using deterministic syntax extraction.*`;
+  return cards.join('\n\n');
 }
 
 export function answerLocalQuestion(text: string, question: string): string {
   const sentences = splitSentences(text);
   if (sentences.length === 0) {
-    return `### [Local On-Device Sovereign Engine]\nThe active note contains insufficient text to answer: "${question}".`;
+    return `The active note contains insufficient text to answer that question.`;
   }
 
   const matching = extractRelevantExcerpts(text, question, 3);
   if (matching.length === 0) {
-    return `### [On-Device Sovereign Q&A — Zero Network Transmission]
-**Question:** ${question}
-
-**Answer:**
-No direct match found for that specific inquiry in this note. Closest excerpt:
-• ${sentences[0]}
-
-*Evaluated on-device in local memory.*`;
+    return `No direct match found in this note. Closest context:\n- ${sentences[0]}`;
   }
 
-  const topMatches = matching.map(m => `• ${m}`);
-
-  return `### [On-Device Sovereign Q&A — Zero Network Transmission]
-**Question:** ${question}
-
-**Direct Extracted Answer:**
-${topMatches.join('\n\n')}
-
-*Extracted locally on client hardware via deterministic syntactic parsing. Zero egress data.*`;
+  return matching.map(m => `- ${m}`).join('\n');
 }

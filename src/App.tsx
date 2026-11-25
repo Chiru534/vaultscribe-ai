@@ -16,9 +16,74 @@ import { probeHardwareCapabilities, HardwareDiagnostics } from './services/hardw
 const WELCOME_MESSAGE: ChatMessage = {
   id: 'welcome',
   role: 'assistant',
-  content: 'I am your Sovereign Vault Assistant. Ask me anything about the active note—in Air-Gap mode, all queries execute locally in browser RAM without touching the network.',
+  content: 'Ask me anything about the active note. When **Air-Gap Flight Mode** is ON, queries stay 100% in local RAM; when **Hybrid Cloud** is ON, PII is masked before sending to Gemini and re-hydrated locally.',
   timestamp: 'Ready'
 };
+
+function renderInlineMarkdown(text: string) {
+  const parts = text.split(/(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return <strong key={idx} className="font-semibold text-white">{part.slice(2, -2)}</strong>;
+    }
+    if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
+      return <em key={idx} className="italic text-slate-300">{part.slice(1, -1)}</em>;
+    }
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      return (
+        <code key={idx} className="px-1 py-0.5 rounded bg-slate-800 text-emerald-300 font-mono text-[11px]">
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return <span key={idx}>{part}</span>;
+  });
+}
+
+function renderMarkdown(text: string) {
+  const lines = text.split(/\r?\n/);
+  return (
+    <div className="space-y-1.5 font-sans text-[12.5px] leading-relaxed text-slate-200">
+      {lines.map((rawLine, idx) => {
+        const line = rawLine.trim();
+        if (!line) return <div key={idx} className="h-1" />;
+        if (/^---+$/.test(line)) {
+          return <hr key={idx} className="border-slate-800 my-2" />;
+        }
+        const hMatch = line.match(/^(#{2,4})\s+(.+)$/);
+        if (hMatch) {
+          return (
+            <h4
+              key={idx}
+              className="text-[13px] font-bold text-emerald-300 pt-1.5 pb-0.5 border-b border-slate-800/70"
+            >
+              {renderInlineMarkdown(hMatch[2])}
+            </h4>
+          );
+        }
+        const bulletMatch = line.match(/^(?:[-*•])\s+(.+)$/);
+        if (bulletMatch) {
+          return (
+            <div key={idx} className="flex items-start gap-2 pl-1">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 mt-1.5 shrink-0" />
+              <div className="flex-1 min-w-0">{renderInlineMarkdown(bulletMatch[1])}</div>
+            </div>
+          );
+        }
+        const numMatch = line.match(/^(\d+)\.\s+(.+)$/);
+        if (numMatch) {
+          return (
+            <div key={idx} className="flex items-start gap-2 pl-0.5">
+              <span className="text-[11px] font-mono font-bold text-blue-400 mt-0.5 shrink-0">{numMatch[1]}.</span>
+              <div className="flex-1 min-w-0">{renderInlineMarkdown(numMatch[2])}</div>
+            </div>
+          );
+        }
+        return <p key={idx}>{renderInlineMarkdown(line)}</p>;
+      })}
+    </div>
+  );
+}
 
 export default function App() {
   const [notes, setNotes] = useState<VaultNote[]>(INITIAL_DOSSIERS);
@@ -34,10 +99,12 @@ export default function App() {
   const [diffHashes, setDiffHashes] = useState<{ raw: string; wire: string; sanitized: string; count: number } | null>(null);
   const [hardwareDiag, setHardwareDiag] = useState<HardwareDiagnostics | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [activeRightTab, setActiveRightTab] = useState<'chat' | 'output'>('chat');
   const [chatThreads, setChatThreads] = useState<Record<string, ChatMessage[]>>({});
   const [chatInput, setChatInput] = useState<string>('');
   const chatEndRef = useRef<HTMLDivElement>(null);
+  const chatInputRef = useRef<HTMLInputElement>(null);
 
   // Load from IndexedDB on startup
   useEffect(() => {
@@ -224,6 +291,10 @@ export default function App() {
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     };
 
+    const recentHistory = (chatThreads[targetNoteId] || [])
+      .filter(m => m.id !== 'welcome')
+      .map(m => ({ role: m.role, content: m.content }));
+
     setChatThreads(prev => ({
       ...prev,
       [targetNoteId]: [...(prev[targetNoteId] || [WELCOME_MESSAGE]), userMsg]
@@ -233,7 +304,7 @@ export default function App() {
     setActiveRightTab('chat');
 
     try {
-      const result = await executeHybridAI(activeNote.content, 'chat_qa', isAirGapped, question);
+      const result = await executeHybridAI(activeNote.content, 'chat_qa', isAirGapped, question, recentHistory);
       setLatestResult(result);
       setResultsByNote(prev => ({ ...prev, [targetNoteId]: result }));
 
@@ -242,6 +313,9 @@ export default function App() {
         role: 'assistant',
         content: result.output,
         engine: result.telemetry.engine,
+        modelLabel: result.telemetry.modelLabel,
+        isFallback: result.telemetry.isFallback,
+        redactedCount: result.telemetry.redactedEntitiesCount,
         latencyMs: result.telemetry.latencyMs,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
       };
@@ -274,6 +348,16 @@ export default function App() {
     } finally {
       setIsExecuting(false);
     }
+  };
+
+  const handleClearChat = () => {
+    setChatThreads(prev => ({ ...prev, [activeNote.id]: [WELCOME_MESSAGE] }));
+  };
+
+  const handleCopyMessage = (id: string, text: string) => {
+    navigator.clipboard.writeText(text);
+    setCopiedMsgId(id);
+    setTimeout(() => setCopiedMsgId(null), 1800);
   };
 
   const handleOpenWireDiff = async () => {
@@ -499,49 +583,65 @@ ${activeNote.content}
         {/* CENTER: NOTE EDITOR & PII SHIELD INSPECTOR */}
         <main className="flex-1 min-w-0 flex flex-col bg-[#0B0F17] overflow-hidden">
           
-          {/* Note Editor Header */}
-          <div className="p-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-900/30">
-            <div className="flex-1 min-w-[200px]">
+          {/* Note Editor Header (2-row layout prevents title clipping) */}
+          <div className="px-4 py-3 border-b border-slate-800 space-y-2.5 bg-slate-900/30">
+            <div className="flex items-center justify-between gap-2">
               <input
                 type="text"
                 value={activeNote.title}
                 onChange={e => handleUpdateTitle(e.target.value)}
-                className="w-full text-base font-bold bg-transparent border-0 text-white focus:outline-none focus:ring-0 placeholder-slate-600"
+                className="flex-1 min-w-0 text-base font-bold bg-transparent border-0 text-white focus:outline-none focus:ring-0 placeholder-slate-600"
                 placeholder="Note Title..."
               />
-              <div className="flex items-center gap-3 mt-1 text-xs text-slate-400 flex-wrap">
-                <label className="flex items-center gap-1.5">
-                  <span>Category:</span>
-                  <select
-                    value={activeNote.category}
-                    onChange={e => handleUpdateCategory(e.target.value as VaultNote['category'])}
-                    className="bg-slate-900 border border-slate-700/80 rounded px-1.5 py-0.5 text-xs font-semibold text-slate-200 focus:outline-none focus:border-emerald-500/50 cursor-pointer"
-                  >
-                    <option value="Medical/HIPAA">Medical/HIPAA</option>
-                    <option value="Corporate/M&A">Corporate/M&A</option>
-                    <option value="Academic/Research">Academic/Research</option>
-                    <option value="Personal">Personal</option>
-                  </select>
-                </label>
-                <span>•</span>
-                <span>Sensitivity Score: <strong className="text-emerald-400 font-mono">{activeNote.sensitivityScore}</strong></span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  disabled={!hasContent}
+                  onClick={handleOpenWireDiff}
+                  className="flex items-center gap-1 text-[11px] font-medium px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition whitespace-nowrap disabled:opacity-40"
+                >
+                  <Eye className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                  <span>Wire Diff</span>
+                </button>
+                <button
+                  disabled={!hasContent}
+                  onClick={handleExportDossier}
+                  className="flex items-center gap-1 text-xs font-medium p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition shrink-0 disabled:opacity-40"
+                  title="Export Dossier with SHA-256 Provenance Seal"
+                >
+                  <Download className="w-3.5 h-3.5 text-emerald-400" />
+                </button>
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5 flex-wrap">
-              {/* Toggle Editor Mode */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 text-xs text-slate-400">
+                <select
+                  value={activeNote.category}
+                  onChange={e => handleUpdateCategory(e.target.value as VaultNote['category'])}
+                  className="bg-slate-900 border border-slate-700/80 rounded-md px-2 py-1 text-[11px] font-semibold text-slate-200 focus:outline-none focus:border-emerald-500/50 cursor-pointer"
+                >
+                  <option value="Medical/HIPAA">Medical/HIPAA</option>
+                  <option value="Corporate/M&A">Corporate/M&A</option>
+                  <option value="Academic/Research">Academic/Research</option>
+                  <option value="Personal">Personal</option>
+                </select>
+                <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                  Sensitivity: {activeNote.sensitivityScore}
+                </span>
+              </div>
+
               <div className="flex bg-slate-950 p-0.5 rounded-lg border border-slate-800 text-[11px]">
                 <button
                   onClick={() => setEditorMode('raw')}
-                  className={`px-2 py-1 rounded-md font-medium transition whitespace-nowrap ${
-                    editorMode === 'raw' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-slate-200'
+                  className={`px-2.5 py-1 rounded-md font-medium transition whitespace-nowrap ${
+                    editorMode === 'raw' ? 'bg-slate-800 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
                   Raw Text
                 </button>
                 <button
                   onClick={() => setEditorMode('shield')}
-                  className={`px-2 py-1 rounded-md font-medium transition flex items-center gap-1 whitespace-nowrap ${
+                  className={`px-2.5 py-1 rounded-md font-medium transition flex items-center gap-1 whitespace-nowrap ${
                     editorMode === 'shield' ? 'bg-emerald-600/30 text-emerald-300 border border-emerald-500/30' : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
@@ -549,24 +649,6 @@ ${activeNote.content}
                   <span>PII Inspector View</span>
                 </button>
               </div>
-
-              {/* Wire Diff Audit Button */}
-              <button
-                onClick={handleOpenWireDiff}
-                className="flex items-center gap-1 text-[11px] font-medium px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition whitespace-nowrap"
-              >
-                <Eye className="w-3.5 h-3.5 text-blue-400 shrink-0" />
-                <span>Wire Diff</span>
-              </button>
-
-              {/* Export Button */}
-              <button
-                onClick={handleExportDossier}
-                className="flex items-center gap-1 text-xs font-medium p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition shrink-0"
-                title="Export Dossier with SHA-256 Provenance Seal"
-              >
-                <Download className="w-4 h-4 text-emerald-400" />
-              </button>
             </div>
           </div>
 
@@ -629,45 +711,48 @@ ${activeNote.content}
           </div>
 
           {/* AI ACTION BAR (BOTTOM OF EDITOR) */}
-          <div className="p-4 border-t border-slate-800 bg-slate-900/60 flex items-center justify-between flex-wrap gap-2">
-            <div className="flex items-center gap-2 flex-wrap">
+          <div className="px-4 py-3 border-t border-slate-800 bg-slate-900/60 flex items-center justify-between flex-wrap gap-2">
+            <div className="flex items-center gap-1.5 flex-wrap">
               <button
                 disabled={isExecuting}
-                onClick={() => setActiveRightTab('chat')}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 text-xs font-semibold transition disabled:opacity-50"
+                onClick={() => {
+                  setActiveRightTab('chat');
+                  setTimeout(() => chatInputRef.current?.focus(), 50);
+                }}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 text-xs font-semibold transition whitespace-nowrap disabled:opacity-50"
               >
                 <MessageSquare className="w-3.5 h-3.5 text-indigo-400" />
-                <span>Ask Note (Chat)</span>
+                <span>Ask Note</span>
               </button>
 
               <button
                 disabled={isExecuting || !hasContent}
                 onClick={() => handleRunAi('summarize')}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-xs font-semibold transition disabled:opacity-40 disabled:cursor-not-allowed"
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-xs font-semibold transition whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
                 title={!hasContent ? 'Add note content first' : 'Generate on-device summary'}
               >
                 <Zap className="w-3.5 h-3.5 text-emerald-400" />
-                <span>On-Device Summary (Nano)</span>
+                <span>Summary</span>
               </button>
 
               <button
                 disabled={isExecuting || !hasContent}
                 onClick={() => handleRunAi('flashcards')}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-xs font-semibold transition disabled:opacity-40 disabled:cursor-not-allowed"
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-xs font-semibold transition whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
                 title={!hasContent ? 'Add note content first' : 'Generate local flashcards'}
               >
                 <FileText className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Local Flashcards</span>
+                <span>Flashcards</span>
               </button>
 
               <button
                 disabled={isExecuting || !hasContent}
                 onClick={() => handleRunAi('audit_pii')}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs font-semibold transition disabled:opacity-40 disabled:cursor-not-allowed"
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs font-semibold transition whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
                 title={!hasContent ? 'Add note content first' : 'Audit quarantined PII entities'}
               >
                 <ShieldCheck className="w-3.5 h-3.5 text-blue-400" />
-                <span>Audit PII Shield</span>
+                <span>Audit PII</span>
               </button>
             </div>
 
@@ -675,7 +760,7 @@ ${activeNote.content}
             <button
               disabled={isExecuting || isAirGapped || !hasContent}
               onClick={() => handleRunAi('deep_synthesis')}
-              className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition border ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition border whitespace-nowrap ${
                 isAirGapped || !hasContent
                   ? 'bg-slate-800/40 border-slate-800 text-slate-500 cursor-not-allowed'
                   : 'bg-blue-600 hover:bg-blue-500 text-white border-blue-500 shadow-md shadow-blue-500/20'
@@ -683,13 +768,13 @@ ${activeNote.content}
               title={!hasContent ? 'Add note content first' : isAirGapped ? 'Turn off Air-Gap mode to escalate to cloud' : 'Escalate to Gemini Flash'}
             >
               <Cloud className="w-3.5 h-3.5" />
-              <span>Escalate to Gemini Flash (Firebase)</span>
+              <span>Escalate to Gemini Flash</span>
             </button>
           </div>
         </main>
 
         {/* RIGHT PANEL: SOVEREIGN CHAT & ACTION OUTPUT */}
-        <aside className="w-80 xl:w-96 border-l border-slate-800 bg-[#0D131F] flex flex-col flex-shrink-0">
+        <aside className="w-[340px] lg:w-[390px] xl:w-[420px] border-l border-slate-800 bg-[#0D131F] flex flex-col flex-shrink-0">
           
           {/* TOP TAB CONTROLS */}
           <div className="p-3 border-b border-slate-800 flex items-center justify-between bg-slate-900/60">
@@ -736,11 +821,21 @@ ${activeNote.content}
               <div className="px-3 py-1.5 bg-slate-950/70 border-b border-slate-800/80 flex items-center justify-between text-[11px]">
                 <span className="flex items-center gap-1.5 text-slate-400 font-medium">
                   <span className={`w-2 h-2 rounded-full ${isAirGapped ? 'bg-emerald-400 animate-pulse' : 'bg-blue-400'}`} />
-                  {isAirGapped ? 'Air-Gapped: Local RAM & Nano' : 'Hybrid Cloud: Sanitized Gemini Flash'}
+                  {isAirGapped ? 'Air-Gapped: Local Engine' : 'Hybrid Cloud: Sanitized Gemini'}
                 </span>
-                <span className="text-[10px] font-mono text-slate-500">
-                  {isAirGapped ? 'Zero Egress' : 'Pseudonymized'}
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="text-[10px] font-mono text-slate-500">
+                    {isAirGapped ? 'Zero Egress' : 'PII Masked'}
+                  </span>
+                  {activeChatMessages.length > 1 && (
+                    <button
+                      onClick={handleClearChat}
+                      className="text-[10px] text-slate-400 hover:text-slate-200 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 transition"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
               </div>
 
               {/* Chat Message Stream */}
@@ -750,38 +845,57 @@ ${activeNote.content}
                     key={msg.id}
                     className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
                   >
-                    <div className="flex items-center gap-1.5 mb-1 px-1">
+                    <div className="flex items-center gap-1.5 mb-1 px-1 w-full justify-between">
                       {msg.role === 'user' ? (
-                        <>
+                        <div className="flex items-center gap-1.5 ml-auto">
                           <span className="text-[10px] text-slate-500">{msg.timestamp}</span>
                           <span className="text-[10px] font-semibold text-slate-400">You</span>
                           <User className="w-3 h-3 text-slate-400" />
-                        </>
+                        </div>
                       ) : (
                         <>
-                          <Bot className="w-3 h-3 text-emerald-400" />
-                          <span className="text-[10px] font-semibold text-emerald-400">VaultScribe AI</span>
-                          {msg.engine && (
-                            <span className={`text-[9px] font-mono px-1.5 py-0.2 rounded border ${
-                              msg.engine.includes('FLASH')
-                                ? 'bg-blue-500/10 text-blue-300 border-blue-500/30'
-                                : 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
-                            }`}>
-                              {msg.engine} • {msg.latencyMs}ms
-                            </span>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <Bot className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                            <span className="text-[10px] font-semibold text-emerald-400">VaultScribe</span>
+                            {(msg.modelLabel || msg.engine) && (
+                              <span className={`text-[9px] font-mono px-1.5 py-0.5 rounded border ${
+                                msg.isFallback
+                                  ? 'bg-amber-500/10 text-amber-300 border-amber-500/30'
+                                  : msg.engine?.includes('FLASH')
+                                    ? 'bg-blue-500/15 text-blue-300 border-blue-500/30'
+                                    : 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                              }`}>
+                                {msg.modelLabel || msg.engine}{msg.latencyMs !== undefined ? ` • ${msg.latencyMs}ms` : ''}
+                              </span>
+                            )}
+                            {msg.engine && (
+                              <span className="text-[9px] font-mono text-slate-400">
+                                {msg.engine.includes('FLASH') && !msg.isFallback
+                                  ? `${msg.redactedCount ?? 0} PII re-hydrated`
+                                  : '0B egress'}
+                              </span>
+                            )}
+                          </div>
+                          {msg.id !== 'welcome' && (
+                            <button
+                              onClick={() => handleCopyMessage(msg.id, msg.content)}
+                              className="text-slate-500 hover:text-slate-300 p-0.5 transition shrink-0"
+                              title="Copy response"
+                            >
+                              {copiedMsgId === msg.id ? <CheckCircle2 className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                            </button>
                           )}
-                          <span className="text-[10px] text-slate-500">{msg.timestamp}</span>
                         </>
                       )}
                     </div>
                     <div
-                      className={`p-3 rounded-xl leading-relaxed whitespace-pre-wrap font-mono text-xs ${
+                      className={`p-3 rounded-xl leading-relaxed ${
                         msg.role === 'user'
-                          ? 'bg-slate-800 text-slate-100 border border-slate-700/80 max-w-[90%]'
-                          : 'bg-slate-900/90 text-slate-200 border border-slate-800/90 max-w-[96%] shadow-md'
+                          ? 'bg-slate-800/90 text-slate-100 border border-slate-700/80 max-w-[88%] text-[12.5px] whitespace-pre-wrap'
+                          : 'bg-slate-900/95 text-slate-200 border border-slate-800/90 w-full shadow-md'
                       }`}
                     >
-                      {msg.content}
+                      {msg.role === 'user' ? msg.content : renderMarkdown(msg.content)}
                     </div>
                   </div>
                 ))}
@@ -799,10 +913,10 @@ ${activeNote.content}
                           key={idx}
                           disabled={isExecuting}
                           onClick={() => handleSendChat(q)}
-                          className="w-full text-left text-xs p-2 rounded-lg bg-slate-900/80 hover:bg-slate-800 text-slate-300 hover:text-emerald-300 border border-slate-800/80 hover:border-emerald-500/30 transition flex items-center justify-between group disabled:opacity-50"
+                          className="w-full text-left text-xs p-2 rounded-lg bg-slate-900/80 hover:bg-slate-800 text-slate-300 hover:text-emerald-300 border border-slate-800/80 hover:border-emerald-500/30 transition flex items-center justify-between gap-2 group disabled:opacity-50"
                         >
                           <span className="line-clamp-1">{q}</span>
-                          <span className="text-[10px] text-slate-500 group-hover:text-emerald-400 font-mono">Ask &rarr;</span>
+                          <span className="text-[10px] text-slate-500 group-hover:text-emerald-400 font-mono shrink-0">Ask &rarr;</span>
                         </button>
                       ))}
                     </div>
@@ -831,6 +945,7 @@ ${activeNote.content}
                 className="p-2.5 border-t border-slate-800 bg-slate-950 flex items-center gap-2"
               >
                 <input
+                  ref={chatInputRef}
                   type="text"
                   value={chatInput}
                   onChange={(e) => setChatInput(e.target.value)}
@@ -853,32 +968,38 @@ ${activeNote.content}
             <div className="flex-1 flex flex-col overflow-hidden">
               {/* Active Engine Badge & Real Measured Benchmarks */}
               {activeResult && (
-                <div className="p-3 bg-slate-900/80 border-b border-slate-800">
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="text-[10px] uppercase font-bold text-slate-400">Execution Hardware</span>
+                <div className="p-3 bg-slate-900/80 border-b border-slate-800 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] uppercase font-bold text-slate-400">Execution Model</span>
                     <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                      activeResult.telemetry.engine.includes('FLASH')
-                        ? 'bg-blue-500/20 text-blue-300 border-blue-500/40'
-                        : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                      activeResult.telemetry.isFallback
+                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                        : activeResult.telemetry.engine.includes('FLASH')
+                          ? 'bg-blue-500/20 text-blue-300 border-blue-500/40'
+                          : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
                     }`}>
-                      {activeResult.telemetry.engine}
+                      {activeResult.telemetry.modelLabel}
                     </span>
                   </div>
-                  <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
+                  <div className="grid grid-cols-3 gap-1.5 text-[11px] font-mono">
                     <div className="bg-slate-950 p-2 rounded border border-slate-800">
-                      <span className="text-slate-500 block text-[9px]">CLOCK LATENCY</span>
+                      <span className="text-slate-500 block text-[9px]">LATENCY</span>
                       <span className="font-bold text-emerald-400">{activeResult.telemetry.latencyMs}ms</span>
                     </div>
                     <div className="bg-slate-950 p-2 rounded border border-slate-800">
-                      <span className="text-slate-500 block text-[9px]">SAVED TOKENS</span>
+                      <span className="text-slate-500 block text-[9px]">SHIELDED</span>
+                      <span className="font-bold text-blue-400">{activeResult.telemetry.redactedEntitiesCount} PII</span>
+                    </div>
+                    <div className="bg-slate-950 p-2 rounded border border-slate-800">
+                      <span className="text-slate-500 block text-[9px]">SAVED</span>
                       <span className="font-bold text-amber-400">+{activeResult.telemetry.tokensSaved}</span>
                     </div>
                   </div>
                 </div>
               )}
 
-              {/* AI Response Text */}
-              <div className="flex-1 p-4 overflow-y-auto text-xs leading-relaxed font-mono">
+              {/* AI Response Text (Rendered Clean Markdown) */}
+              <div className="flex-1 p-4 overflow-y-auto">
                 {isExecuting ? (
                   <div className="h-full flex flex-col items-center justify-center text-slate-400 gap-3">
                     <RefreshCw className="w-6 h-6 animate-spin text-emerald-400" />
@@ -886,14 +1007,14 @@ ${activeNote.content}
                     <span className="text-[10px] text-slate-500 font-mono">Probing hardware and quarantine buffers</span>
                   </div>
                 ) : activeResult ? (
-                  <div className="space-y-3 whitespace-pre-wrap text-slate-200">
-                    {activeResult.output}
+                  <div className="bg-slate-900/60 border border-slate-800/80 rounded-xl p-3.5 shadow-inner">
+                    {renderMarkdown(activeResult.output)}
                   </div>
                 ) : (
                   <div className="h-full flex flex-col items-center justify-center text-slate-500 text-center p-6 space-y-2">
                     <ShieldCheck className="w-8 h-8 text-slate-600 mb-1" />
                     <p className="font-semibold text-slate-400">Ready for Sovereign Execution</p>
-                    <p className="text-[11px]">Select a note or trigger an action from the editor bar below.</p>
+                    <p className="text-[11px]">Select a note or trigger Summary, Flashcards, PII Audit, or Cloud Escalation below.</p>
                   </div>
                 )}
               </div>
@@ -905,7 +1026,7 @@ ${activeNote.content}
                     <Hash className="w-3 h-3 text-emerald-400" />
                     Proof Hash:
                   </span>
-                  <span className="text-slate-300 truncate max-w-[180px]">{activeResult.rawPayloadHash}</span>
+                  <span className="text-slate-300 truncate max-w-[200px]">{activeResult.rawPayloadHash}</span>
                 </div>
               )}
             </div>

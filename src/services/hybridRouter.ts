@@ -1,7 +1,22 @@
-import { TargetEngine, RouterResult, TelemetryReport } from '../types';
+import { TargetEngine, RouterResult, TelemetryReport, RedactionToken } from '../types';
 import { sanitizeAndPseudonymize, rehydrateText, computeSha256 } from './piiSanitizer';
 import { queryCloudGeminiFlash } from './firebase';
 import { generateLocalSummary, generateLocalFlashcards, answerLocalQuestion } from './localAiEngine';
+
+function maskWithKnownTokens(input: string, noteTokens: RedactionToken[]): { sanitizedText: string; mergedTokens: RedactionToken[] } {
+  let preMasked = input;
+  for (const t of noteTokens) {
+    preMasked = preMasked.split(t.original).join(t.replacement);
+  }
+  const extra = sanitizeAndPseudonymize(preMasked);
+  const mergedTokens = [...noteTokens];
+  for (const qt of extra.tokens) {
+    if (!mergedTokens.some(t => t.replacement === qt.replacement)) {
+      mergedTokens.push(qt);
+    }
+  }
+  return { sanitizedText: extra.sanitizedText, mergedTokens };
+}
 
 interface ChromeAIWindow extends Window {
   ai?: {
@@ -38,7 +53,8 @@ export async function executeHybridAI(
   noteContent: string,
   actionType: 'summarize' | 'flashcards' | 'deep_synthesis' | 'audit_pii' | 'chat_qa',
   isAirGapped: boolean,
-  customQuestion?: string
+  customQuestion?: string,
+  chatHistory: { role: 'user' | 'assistant'; content: string }[] = []
 ): Promise<RouterResult> {
   const startTime = performance.now();
   const tokenLength = Math.ceil(noteContent.length / 4);
@@ -59,18 +75,21 @@ export async function executeHybridAI(
 
   let output = '';
   let engine: TargetEngine = 'CLIENT_OFFLINE_WASM';
+  let modelLabel = 'Local Extractive Engine';
+  let isFallback = false;
 
   if (mustRunLocal) {
     if (actionType === 'audit_pii') {
-      engine = hasNativeNano ? 'ON_DEVICE_NANO' : 'CLIENT_OFFLINE_WASM';
-      output = `### [Local On-Device Audit — Zero-Data-Leak Shield]
-🛡️ **Audit Status:** Complete (${entityCount} sensitive entities quarantined in browser memory)
-- **SSNs / Tax IDs:** ${tokens.filter(t => t.type === 'SSN').length} detected & masked
-- **Email Identifiers:** ${tokens.filter(t => t.type === 'EMAIL').length} detected & masked
-- **Phone Numbers:** ${tokens.filter(t => t.type === 'PHONE').length} detected & masked
-- **Named Individuals & Clinics:** ${tokens.filter(t => t.type === 'NAME' || t.type === 'MEDICAL').length} pseudonymized
+      engine = 'CLIENT_OFFLINE_WASM';
+      modelLabel = 'Local PII Quarantine NER';
+      output = `### Entity Quarantine Audit
+**Total Protected Entities:** ${entityCount} quarantined in browser memory (zero bytes transmitted)
 
-*All identified records remain cryptographically isolated in local RAM. Zero egress bytes emitted.*`;
+- **SSNs / Tax IDs:** ${tokens.filter(t => t.type === 'SSN').length} detected & masked
+- **Email Addresses:** ${tokens.filter(t => t.type === 'EMAIL').length} detected & masked
+- **Phone Numbers:** ${tokens.filter(t => t.type === 'PHONE').length} detected & masked
+- **People & Institutions:** ${tokens.filter(t => t.type === 'NAME' || t.type === 'MEDICAL').length} pseudonymized
+- **Financial Figures:** ${tokens.filter(t => t.type === 'FINANCIAL').length} masked`;
     } else if (actionType === 'chat_qa') {
       const question = customQuestion || 'What are the key facts in this document?';
       const promptInstruction = `Based strictly on this confidential text, answer the question accurately and concisely:\n\nTEXT:\n${noteContent}\n\nQUESTION:\n${question}`;
@@ -82,16 +101,17 @@ export async function executeHybridAI(
 
       if (realNanoOutput && realNanoOutput.trim().length > 0) {
         engine = 'ON_DEVICE_NANO';
-        output = `### [Native Chrome Built-in AI (Gemini Nano) — Q&A]\n**Question:** ${question}\n\n${realNanoOutput}`;
+        modelLabel = 'Gemini Nano (Chrome AI)';
+        output = realNanoOutput.trim();
       } else {
-        engine = hasNativeNano ? 'ON_DEVICE_NANO' : 'CLIENT_OFFLINE_WASM';
+        engine = 'CLIENT_OFFLINE_WASM';
+        modelLabel = 'Local Extractive Q&A';
         output = answerLocalQuestion(noteContent, question);
       }
     } else {
-      // For summaries or flashcards, attempt real Chrome Built-in AI Prompt API first
       const promptInstruction = actionType === 'flashcards'
-        ? `Create 3 concise Q&A study flashcards based on this confidential text:\n${noteContent}`
-        : `Provide a concise 3-bullet sovereign summary of this confidential text:\n${noteContent}`;
+        ? `Create 3 concise Q&A study flashcards in markdown based on this confidential text:\n${noteContent}`
+        : `Provide a concise 3-bullet summary in markdown of this confidential text:\n${noteContent}`;
 
       let realNanoOutput: string | null = null;
       if (hasNativeNano) {
@@ -100,42 +120,40 @@ export async function executeHybridAI(
 
       if (realNanoOutput && realNanoOutput.trim().length > 0) {
         engine = 'ON_DEVICE_NANO';
-        output = `### [Native Chrome Built-in AI (Gemini Nano) — Live Hardware Execution]\n\n${realNanoOutput}`;
+        modelLabel = 'Gemini Nano (Chrome AI)';
+        output = realNanoOutput.trim();
       } else {
-        // High-fidelity dynamic client on-device engine (runs locally over actual text)
-        engine = hasNativeNano ? 'ON_DEVICE_NANO' : 'CLIENT_OFFLINE_WASM';
-
-        if (actionType === 'flashcards') {
-          output = generateLocalFlashcards(noteContent);
-        } else {
-          output = generateLocalSummary(noteContent);
-        }
+        engine = 'CLIENT_OFFLINE_WASM';
+        modelLabel = 'Local Extractive Engine';
+        output = actionType === 'flashcards'
+          ? generateLocalFlashcards(noteContent)
+          : generateLocalSummary(noteContent);
       }
     }
   } else {
     // Cloud Escalation via Firebase AI Logic Gateway
     engine = 'CLOUD_FLASH_FIREBASE';
     if (actionType === 'chat_qa' && customQuestion) {
-      let preMaskedQuestion = customQuestion;
-      for (const t of tokens) {
-        preMaskedQuestion = preMaskedQuestion.split(t.original).join(t.replacement);
-      }
-      const qSanitized = sanitizeAndPseudonymize(preMaskedQuestion);
-      const mergedTokens = [...tokens];
-      for (const qt of qSanitized.tokens) {
-        if (!mergedTokens.some(t => t.replacement === qt.replacement)) {
-          mergedTokens.push(qt);
-        }
-      }
-      const rawCloudResponse = await queryCloudGeminiFlash(sanitizedText, 'chat_qa', qSanitized.sanitizedText);
-      output = rehydrateText(rawCloudResponse, mergedTokens);
+      const qResult = maskWithKnownTokens(customQuestion, tokens);
+      let combinedTokens = qResult.mergedTokens;
+      const sanitizedHistory = chatHistory.slice(-4).map(h => {
+        const masked = maskWithKnownTokens(h.content, combinedTokens);
+        combinedTokens = masked.mergedTokens;
+        return { role: h.role, content: masked.sanitizedText };
+      });
+
+      const cloudRes = await queryCloudGeminiFlash(sanitizedText, 'chat_qa', qResult.sanitizedText, sanitizedHistory);
+      modelLabel = cloudRes.modelUsed;
+      isFallback = cloudRes.isFallback;
+      output = rehydrateText(cloudRes.text, combinedTokens);
     } else {
-      const taskKey = noteContent.toLowerCase().includes('acquisition') || noteContent.toLowerCase().includes('valuation') 
-        ? 'ma_analysis' 
+      const taskKey = noteContent.toLowerCase().includes('acquisition') || noteContent.toLowerCase().includes('valuation')
+        ? 'ma_analysis'
         : 'deep_synthesis';
-      const rawCloudResponse = await queryCloudGeminiFlash(sanitizedText, taskKey);
-      // Local re-hydration of pseudonymized tokens
-      output = rehydrateText(rawCloudResponse, tokens);
+      const cloudRes = await queryCloudGeminiFlash(sanitizedText, taskKey);
+      modelLabel = cloudRes.modelUsed;
+      isFallback = cloudRes.isFallback;
+      output = rehydrateText(cloudRes.text, tokens);
     }
   }
 
@@ -148,6 +166,8 @@ export async function executeHybridAI(
 
   const telemetry: TelemetryReport = {
     engine,
+    modelLabel,
+    isFallback,
     latencyMs,
     tokensProcessed: tokenLength,
     tokensSaved,

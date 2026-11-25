@@ -18,6 +18,8 @@ export interface RedactionToken {
 
 export interface TelemetryReport {
   engine: TargetEngine;
+  modelLabel: string;
+  isFallback?: boolean;
   latencyMs: number;
   tokensProcessed: number;
   tokensSaved: number;
@@ -41,6 +43,9 @@ export interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
   engine?: TargetEngine;
+  modelLabel?: string;
+  isFallback?: boolean;
+  redactedCount?: number;
   latencyMs?: number;
   timestamp: string;
 }

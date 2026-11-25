@@ -44,20 +44,24 @@ export { app, ai };
  * or quota-limited. Extracts directly from the already-sanitized payload so
  * token re-hydration and privacy guarantees stay intact.
  */
-function dynamicCloudFallback(sanitizedPrompt: string, taskType: string, customQuestion?: string): string {
+export interface CloudQueryResult {
+  text: string;
+  modelUsed: string;
+  isFallback: boolean;
+}
+
+function dynamicCloudFallback(sanitizedPrompt: string, taskType: string, customQuestion?: string): CloudQueryResult {
   if (customQuestion) {
     const excerpts = extractRelevantExcerpts(sanitizedPrompt, customQuestion, 3);
     const body = excerpts.length > 0
-      ? excerpts.map(line => `• ${line}`).join('\n\n')
-      : 'No direct line match found in the pseudonymized context.';
+      ? excerpts.map(line => `- ${line}`).join('\n')
+      : 'No direct match found in the pseudonymized context.';
 
-    return `### [Cloud Gateway Fallback — Pseudonymized Synthesis]
-*(Cloud endpoint pending App Check or temporarily busy on vaultscribe-ai-8428c; synthesized over sanitized payload without PII leakage)*
-
-**Inquiry:** ${customQuestion}
-
-**Relevant Context (Re-Hydrated Locally):**
-${body}`;
+    return {
+      text: body,
+      modelUsed: 'Offline Fallback Engine',
+      isFallback: true
+    };
   }
 
   const isMa = taskType === 'ma_analysis' || sanitizedPrompt.toLowerCase().includes('acquisition') || sanitizedPrompt.toLowerCase().includes('valuation');
@@ -67,35 +71,46 @@ ${body}`;
     4
   );
   const points = excerpts.length > 0
-    ? excerpts.map((line, i) => `${i + 1}. ${line}`).join('\n\n')
+    ? excerpts.map((line, i) => `${i + 1}. ${line}`).join('\n')
     : '1. Document validated under zero-knowledge PII quarantine.';
 
-  return `### [Cloud Gateway Fallback — Structured Synthesis]
-*(Cloud endpoint pending App Check or temporarily busy on vaultscribe-ai-8428c; synthesized over sanitized payload)*
-
-${points}`;
+  return {
+    text: `### Key Synthesized Takeaways\n${points}`,
+    modelUsed: 'Offline Fallback Engine',
+    isFallback: true
+  };
 }
 
 /**
  * Executes Cloud Gemini Flash via Firebase AI Logic Gateway.
- * Tries Gemini 3.8 Flash first, then falls back to Gemini 2.5 Flash on transient 500/503 demand spikes.
+ * Accepts optional sanitized conversation history for coherent multi-turn chat.
  */
-export async function queryCloudGeminiFlash(sanitizedPrompt: string, taskType: string, customQuestion?: string): Promise<string> {
+export async function queryCloudGeminiFlash(
+  sanitizedPrompt: string,
+  taskType: string,
+  customQuestion?: string,
+  sanitizedHistory: { role: 'user' | 'assistant'; content: string }[] = []
+): Promise<CloudQueryResult> {
+  const historyBlock = sanitizedHistory.length > 0
+    ? `\nRECENT CONVERSATION:\n${sanitizedHistory.map(h => `${h.role === 'user' ? 'User' : 'Assistant'}: ${h.content}`).join('\n')}\n`
+    : '';
+
   const prompt = customQuestion
-    ? `You are VaultScribe AI's sovereign reasoning engine powered by Gemini Flash via Firebase AI Logic.
-Answer the user's specific question based strictly on the provided pseudonymized note content.
-Never attempt to unmask bracketed tokens (e.g. [PERSON_6066], [CLINICIAN_D2DC], [SSN_1C1E], [PHONE_7F3A], [REGIONAL_HOSPITAL_SYS]); treat them as opaque identifiers and preserve those exact bracketed tokens verbatim when referencing them.
+    ? `You are VaultScribe AI, a concise, accurate intelligence assistant.
+Answer the user's question strictly using the provided context.
+Rules:
+1. Respond directly and concisely using clean markdown (short paragraphs or `-` bullets).
+2. Do NOT add ASCII banners, fake system titles, or "Authorized Access Only" headers.
+3. Preserve bracketed privacy placeholders like [PERSON_6066], [CLINICIAN_D2DC], [SSN_1C1E], [PHONE_7F3A], or [REGIONAL_HOSPITAL_SYS] verbatim whenever referencing those entities.
 
 CONTEXT:
 ${sanitizedPrompt}
-
+${historyBlock}
 USER QUESTION:
-${customQuestion}
-
-Provide a direct, clear, and professional response.`
-    : `You are VaultScribe AI's cloud reasoning engine powered by Gemini Flash via Firebase AI Logic. Task type: ${taskType}.
-Analyze the following pseudonymized (privacy-safe) note content and produce a concise, structured synthesis.
-Never attempt to identify real individuals; preserve any bracketed tokens like [PERSON_6066] or [CLINICIAN_D2DC] verbatim when referencing entities.
+${customQuestion}`
+    : `You are VaultScribe AI's deep synthesis engine (Task: ${taskType}).
+Produce a clear, executive-grade structured breakdown using markdown `###` section headings, concise `-` bullets, and `**bold**` key facts.
+Do NOT invent fake ASCII banners or classification stamps. Preserve bracketed tokens like [PERSON_6066] verbatim whenever referencing entities.
 
 CONTENT:
 ${sanitizedPrompt}`;
@@ -105,11 +120,15 @@ ${sanitizedPrompt}`;
       const model = getGenerativeModel(ai, { model: modelName });
       const result = await Promise.race([
         model.generateContent(prompt),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Firebase AI Logic timeout')), 12000))
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Firebase AI Logic timeout')), 15000))
       ]);
-      const text = result.response.text();
-      if (text && text.trim().length > 0) {
-        return `### [Cloud ${modelName} via Firebase AI Logic — Live]\n*(Firebase Project: vaultscribe-ai-8428c | Model: ${modelName})*\n\n${text}`;
+      const text = result.response.text().trim();
+      if (text.length > 0) {
+        return {
+          text,
+          modelUsed: modelName,
+          isFallback: false
+        };
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
