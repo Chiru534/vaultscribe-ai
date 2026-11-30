@@ -26,3 +26,8 @@ dist-ssr
 # Build caches
 *.tsbuildinfo
 .firebase/
+
+# Personal working files (not part of the app)
+.claude/
+DEVPOST_SUBMISSION.md
+VaultScribe_Demo_Script.pdf
