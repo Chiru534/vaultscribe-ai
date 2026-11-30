@@ -5,16 +5,21 @@ import { TargetEngine } from '../types';
 import { extractRelevantExcerpts } from './localAiEngine';
 import { getNanoAvailability } from './chromeAi';
 
-// User's Active Firebase Configuration
+// Firebase web app config, read from .env.local at build time (see .env.example).
+// Nothing is hard-coded here so the repository carries no project keys.
 const firebaseConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || "AIzaSyDs1TZC-j84M20jbgn9cLYZyXAyu5Uh1XY",
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || "vaultscribe-ai-8428c.firebaseapp.com",
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || "vaultscribe-ai-8428c",
-  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || "vaultscribe-ai-8428c.firebasestorage.app",
-  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || "508623431442",
-  appId: import.meta.env.VITE_FIREBASE_APP_ID || "1:508623431442:web:0359cf8aa246f637b4b5cb",
-  measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || "G-7L31MYDM4C"
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
+  appId: import.meta.env.VITE_FIREBASE_APP_ID,
+  measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID
 };
+
+if (!firebaseConfig.apiKey || !firebaseConfig.projectId) {
+  console.warn('[VaultScribe] Firebase config is missing. Copy .env.example to .env.local and fill it in. Cloud features are off; on-device features still work.');
+}
 
 let app: FirebaseApp;
 if (!getApps().length) {
@@ -62,7 +67,7 @@ const ai = getAI(app);
 
 /** Cloud models in priority order; the next one is tried when a call fails or times out. */
 export const CLOUD_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'] as const;
-export const FIREBASE_PROJECT_ID: string = firebaseConfig.projectId;
+export const FIREBASE_PROJECT_ID: string = firebaseConfig.projectId || 'not configured';
 const CLOUD_TIMEOUT_MS = 15000;
 const HYBRID_TIMEOUT_MS = 30000;
 const ON_DEVICE_TIMEOUT_MS = 45000;
