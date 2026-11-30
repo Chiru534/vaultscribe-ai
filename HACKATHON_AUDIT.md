@@ -1,38 +1,42 @@
-# VaultScribe AI — Hackathon Readiness Audit (Final 10/10)
+# Implementation notes
 
-## Verdict: 10/10 READY FOR GRAND PRIZE CONTENTION
+These notes map the [#BuildHybridAI 2026](https://firebasehybridaihackathon.devpost.com/) requirements to the code in this repository and list what the project does not do. See [README.md](README.md) for setup and a feature overview.
 
-### ✅ Complete Verified Feature Matrix (Verified in Code)
+## Requirements and where they are implemented
 
-1. **Enterprise Firebase App Check Security Layer**:
-   - `initializeAppCheck` configured in `src/services/firebase.ts` with custom development tokens and enterprise provider wiring.
-   - Prevents unauthorized client abuse and satisfies Google DevRel security criteria.
+| Requirement | Implementation | Files |
+| --- | --- | --- |
+| Firebase AI Logic used at runtime | Every generative call goes through `getAI` and `getGenerativeModel` from `firebase/ai`. There is no other path to a generative model. | `src/services/firebase.ts`, `src/services/hybridRouter.ts` |
+| Hybrid on-device and cloud inference | Air-gap on: `InferenceMode.ONLY_ON_DEVICE` (Gemini Nano in Chrome, raw note, no network). Air-gap off: `InferenceMode.ONLY_IN_CLOUD` with `gemini-3.5-flash-lite` (15 s timeout), then `InferenceMode.PREFER_IN_CLOUD` with `gemini-3.8-flash`, which falls back to on-device Gemini Nano. Cloud requests carry masked text only. | `src/services/firebase.ts`, `src/services/piiSanitizer.ts` |
+| App Check | `initializeAppCheck` runs when `VITE_FIREBASE_RECAPTCHA_KEY` (reCAPTCHA v3 site key) or `VITE_FIREBASE_APPCHECK_DEBUG_TOKEN` (debug token registered in the Firebase console) is set. Without either it is skipped. | `src/services/firebase.ts`, `.env.example` |
+| Public repository with an open-source license | MIT license. | `LICENSE` |
+| Hosted app | Deployed on Firebase Hosting at https://vaultscribe-ai-8428c.web.app | `firebase.json`, `.firebaserc` |
 
-2. **Dynamic Rule-Based Named Entity Recognition (NER)**:
-   - `src/services/piiSanitizer.ts` does NOT rely on a static name list.
-   - Automatically detects, extracts, and pseudonymizes ANY arbitrary names typed by judges:
-     - Honorifics: `Dr. [Name]`, `Prof. [Name]`, `Mr./Ms. [Name]`.
-     - Labeled fields: `Patient: [Name]`, `Contact: [Name]`, `Lead: [Name]`, `Author: [Name]`.
-     - Financial figures: `$[Amount] [Million/Billion/USD]`.
-     - Standard PII: SSNs, emails, phone numbers.
+## Supporting pieces
 
-3. **Official Firebase AI Logic SDK (`firebase/ai`)**:
-   - `getAI(app)` + `getGenerativeModel(ai, { model: 'gemini-2.0-flash' })` configured in `src/services/firebase.ts`.
-   - Real cloud invocation with a resilient dynamic fallback that extracts from the actual prompt.
+| Piece | What it does | Files |
+| --- | --- | --- |
+| Local extractive engine | Term-frequency sentence scoring with no model. Used when Gemini Nano is not ready, and as the last resort when the cloud attempts fail. | `src/services/localAiEngine.ts` |
+| PII masking | Rule-based detection in the browser. Replaces detected values with placeholders and restores them in the answer locally. | `src/services/piiSanitizer.ts` |
+| Storage | Notes are kept in IndexedDB (database `VaultScribeDB`). Three sample notes are seeded on first run. | `src/services/vaultStorage.ts`, `src/services/sampleDossiers.ts` |
+| Search | Cosine similarity over term-frequency vectors, computed in the browser. | `src/services/vectorSearch.ts` |
+| Hardware Probe | Reports Prompt API / Gemini Nano status, WebGPU, storage, cores, memory and network state. | `src/services/hardwareProbe.ts`, `src/services/chromeAi.ts` |
+| UI | Three-column workspace, Wire Diff, PII Inspector View, top bar counters. | `src/App.tsx`, `src/components/` |
 
-4. **Native Chrome Built-in AI (Prompt API) Execution**:
-   - Actually invokes `window.ai.languageModel.create().prompt(...)` in `src/services/hybridRouter.ts` when available.
-   - Falls back gracefully to our local extractive NLP engine when flags or model weights are absent.
+## Request flow
 
-5. **Client-Side Persistent Vault (IndexedDB)**:
-   - `src/services/vaultStorage.ts` permanently stores all note edits, creations, and deletions in browser IndexedDB (`VaultScribeDB`). Notes survive full browser reloads.
+1. Summary, Flashcards and Audit PII always run on the device.
+2. A chat question or "Escalate to Gemini Flash" with air-gap on runs on the device with the raw note.
+3. With air-gap off, the note, the question and the last 4 chat turns are masked, then sent through the two cloud attempts described above.
+4. If the browser is offline, the cloud attempts are skipped.
+5. Placeholders in the answer are replaced with the real values in the browser.
 
-6. **100% Offline Cosine-Similarity Vector Search**:
-   - `src/services/vectorSearch.ts` tokenizes notes into term vectors and calculates true cosine similarity ($\cos(\theta)$), displaying live match percentage badges.
+## Known limitations
 
-7. **Zero-Knowledge Wire Diff & Deterministic Hashing**:
-   - Dual SHA-256 Web Crypto hash generator ($H_{\text{raw}}$ and $H_{\text{wire}}$).
-   - Side-by-side inspection modal proving 0 raw identifiers leave local browser RAM.
-
-8. **Live Measured Telemetry HUD**:
-   - Measured clock time delta (`performance.now()`), cumulative tokens saved, and estimated API bill savings counter.
+- The masking is rule-based. It detects SSNs, emails, phone numbers, dollar amounts, labelled dates of birth, labelled record numbers, a short list of institutions from the sample notes, labelled names and titled names. A name with no title or label can be missed. Wire Diff shows the exact outgoing text so this can be checked before sending.
+- Gemini Nano needs a recent desktop Chrome with the built-in model downloaded. In other browsers the on-device path uses the local extractive engine, which selects sentences from the note and does not generate new text.
+- The tokens-saved counter starts from a preset baseline of 4,280 and adds real savings on top. The bill reduction figure is an estimate.
+- Search is keyword-vector search, not embeddings. It matches shared terms, not meaning.
+- There are no automated tests.
+- Notes live only in one browser profile. There is no sync or server-side backup, and clearing site data deletes them.
+- The project has not had a security review and makes no regulatory compliance claims.

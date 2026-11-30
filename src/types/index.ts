@@ -13,7 +13,7 @@ export interface VaultNote {
 export interface RedactionToken {
   original: string;
   replacement: string;
-  type: 'NAME' | 'EMAIL' | 'PHONE' | 'SSN' | 'MEDICAL' | 'FINANCIAL';
+  type: 'NAME' | 'EMAIL' | 'PHONE' | 'SSN' | 'ID' | 'MEDICAL' | 'FINANCIAL';
 }
 
 export interface TelemetryReport {

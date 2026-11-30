@@ -1,9 +1,9 @@
 import { useState, useMemo, useEffect, useRef } from 'react';
-import { 
-  Shield, ShieldCheck, Zap, Cloud, Lock, Unlock, 
-  FileText, Plus, Trash2, Search, Cpu, CheckCircle2,
-  Copy, RefreshCw, Eye, Hash, Sparkles, Download, 
-  Activity, Server, Database, Globe, Send, MessageSquare, Bot, User
+import {
+  Shield, ShieldCheck, Zap, Cloud, Lock, Unlock,
+  FileText, Plus, Trash2, Search, Check, ChevronRight,
+  Copy, LoaderCircle, Eye, Download, Layers,
+  Activity, ArrowUp, MessageSquare
 } from 'lucide-react';
 import { VaultNote, RouterResult, ChatMessage } from './types';
 import { INITIAL_DOSSIERS } from './services/sampleDossiers';
@@ -12,78 +12,54 @@ import { sanitizeAndPseudonymize, computeSha256, getVisualPiiSegments } from './
 import { loadVaultNotes, upsertVaultNote, deleteVaultNote } from './services/vaultStorage';
 import { searchNotesVector, ScoredVaultNote } from './services/vectorSearch';
 import { probeHardwareCapabilities, HardwareDiagnostics } from './services/hardwareProbe';
+import { APP_CHECK_MODE, CLOUD_MODELS, FIREBASE_PROJECT_ID } from './services/firebase';
+import Markdown from './components/Markdown';
+
+type MobilePane = 'notes' | 'doc' | 'assistant';
+
+interface WireDiff {
+  raw: string;
+  wire: string;
+  sanitized: string;
+  replacements: string[];
+  count: number;
+}
 
 const WELCOME_MESSAGE: ChatMessage = {
   id: 'welcome',
   role: 'assistant',
-  content: 'Ask me anything about the active note. When **Air-Gap Flight Mode** is ON, queries stay 100% in local RAM; when **Hybrid Cloud** is ON, PII is masked before sending to Gemini and re-hydrated locally.',
-  timestamp: 'Ready'
+  content: 'Ask anything about the open note. With **Air-Gap Flight Mode** on, the answer is computed on this device. With it off, personal data is masked before the question goes to Gemini and restored here afterwards.',
+  timestamp: ''
 };
 
-function renderInlineMarkdown(text: string) {
-  const parts = text.split(/(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)/g);
-  return parts.map((part, idx) => {
-    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-      return <strong key={idx} className="font-semibold text-white">{part.slice(2, -2)}</strong>;
-    }
-    if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
-      return <em key={idx} className="italic text-slate-300">{part.slice(1, -1)}</em>;
-    }
-    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
-      return (
-        <code key={idx} className="px-1 py-0.5 rounded bg-slate-800 text-emerald-300 font-mono text-[11px]">
-          {part.slice(1, -1)}
-        </code>
-      );
-    }
-    return <span key={idx}>{part}</span>;
-  });
+const CATEGORIES: VaultNote['category'][] = ['Medical/HIPAA', 'Corporate/M&A', 'Academic/Research', 'Personal'];
+
+async function copyToClipboard(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (err) {
+    console.warn('[VaultScribe] Clipboard write blocked:', err);
+    return false;
+  }
 }
 
-function renderMarkdown(text: string) {
-  const lines = text.split(/\r?\n/);
-  return (
-    <div className="space-y-1.5 font-sans text-[12.5px] leading-relaxed text-slate-200">
-      {lines.map((rawLine, idx) => {
-        const line = rawLine.trim();
-        if (!line) return <div key={idx} className="h-1" />;
-        if (/^---+$/.test(line)) {
-          return <hr key={idx} className="border-slate-800 my-2" />;
-        }
-        const hMatch = line.match(/^(#{2,4})\s+(.+)$/);
-        if (hMatch) {
-          return (
-            <h4
-              key={idx}
-              className="text-[13px] font-bold text-emerald-300 pt-1.5 pb-0.5 border-b border-slate-800/70"
-            >
-              {renderInlineMarkdown(hMatch[2])}
-            </h4>
-          );
-        }
-        const bulletMatch = line.match(/^(?:[-*•])\s+(.+)$/);
-        if (bulletMatch) {
-          return (
-            <div key={idx} className="flex items-start gap-2 pl-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 mt-1.5 shrink-0" />
-              <div className="flex-1 min-w-0">{renderInlineMarkdown(bulletMatch[1])}</div>
-            </div>
-          );
-        }
-        const numMatch = line.match(/^(\d+)\.\s+(.+)$/);
-        if (numMatch) {
-          return (
-            <div key={idx} className="flex items-start gap-2 pl-0.5">
-              <span className="text-[11px] font-mono font-bold text-blue-400 mt-0.5 shrink-0">{numMatch[1]}.</span>
-              <div className="flex-1 min-w-0">{renderInlineMarkdown(numMatch[2])}</div>
-            </div>
-          );
-        }
-        return <p key={idx}>{renderInlineMarkdown(line)}</p>;
-      })}
-    </div>
-  );
+function timeNow(): string {
+  return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
+
+/** Time for notes edited today, short date otherwise. */
+function formatUpdated(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const sameDay = date.toDateString() === new Date().toDateString();
+  return sameDay
+    ? date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    : date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
+
+const ghostButton =
+  'inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-md border border-line px-2.5 font-medium text-fg-muted transition-colors hover:bg-white/[0.05] hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-fg-muted';
 
 export default function App() {
   const [notes, setNotes] = useState<VaultNote[]>(INITIAL_DOSSIERS);
@@ -96,13 +72,15 @@ export default function App() {
   const [showDiffModal, setShowDiffModal] = useState<boolean>(false);
   const [showDiagModal, setShowDiagModal] = useState<boolean>(false);
   const [editorMode, setEditorMode] = useState<'raw' | 'shield'>('raw');
-  const [diffHashes, setDiffHashes] = useState<{ raw: string; wire: string; sanitized: string; count: number } | null>(null);
+  const [wireDiff, setWireDiff] = useState<WireDiff | null>(null);
   const [hardwareDiag, setHardwareDiag] = useState<HardwareDiagnostics | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [activeRightTab, setActiveRightTab] = useState<'chat' | 'output'>('chat');
+  const [mobilePane, setMobilePane] = useState<MobilePane>('doc');
   const [chatThreads, setChatThreads] = useState<Record<string, ChatMessage[]>>({});
   const [chatInput, setChatInput] = useState<string>('');
+  const [actionError, setActionError] = useState<string | null>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const chatInputRef = useRef<HTMLInputElement>(null);
 
@@ -116,6 +94,30 @@ export default function App() {
     });
     probeHardwareCapabilities().then(setHardwareDiag);
   }, []);
+
+  // A failed action's error belongs to the note it ran on
+  useEffect(() => {
+    setActionError(null);
+  }, [activeNoteId]);
+
+  // Escape closes whichever modal is open
+  useEffect(() => {
+    if (!showDiffModal && !showDiagModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowDiffModal(false);
+        setShowDiagModal(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showDiffModal, showDiagModal]);
+
+  const handleOpenDiagnostics = () => {
+    setShowDiagModal(true);
+    // Re-probe so network state and Gemini Nano download status are current
+    probeHardwareCapabilities().then(setHardwareDiag);
+  };
 
   // Cumulative ROI stats
   const [cumulativeSavings, setCumulativeSavings] = useState<{ tokens: number; cost: number }>({
@@ -143,10 +145,14 @@ export default function App() {
     return searchNotesVector(notes, searchQuery);
   }, [notes, searchQuery]);
 
-  // Real-time PII segments for Shield View
+  // Real-time PII segments for the inspector view
   const visualSegments = useMemo(() => {
     return getVisualPiiSegments(activeNote.content);
   }, [activeNote.content]);
+
+  const highlightedEntityCount = useMemo(() => {
+    return new Set(visualSegments.filter(s => s.isPii).map(s => s.replacement)).size;
+  }, [visualSegments]);
 
   const activeChatMessages = useMemo(() => {
     return chatThreads[activeNote.id] || [WELCOME_MESSAGE];
@@ -157,10 +163,16 @@ export default function App() {
   }, [resultsByNote, activeNote.id]);
 
   const hasContent = activeNote.content.trim().length > 0;
+  const isSearching = searchQuery.trim().length > 0;
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [activeChatMessages.length, isExecuting, activeNote.id]);
+
+  const handleSelectNote = (id: string) => {
+    setActiveNoteId(id);
+    setMobilePane('doc');
+  };
 
   const handleCreateNote = () => {
     const newNote: VaultNote = {
@@ -172,17 +184,23 @@ export default function App() {
       isAirGapped: true,
       sensitivityScore: 0.1
     };
-    const updated = [newNote, ...notes];
-    setNotes(updated);
+    setNotes([newNote, ...notes]);
     setActiveNoteId(newNote.id);
     setEditorMode('raw');
     setSearchQuery('');
+    setMobilePane('doc');
     upsertVaultNote(newNote);
   };
 
   const handleDeleteNote = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
     if (notes.length <= 1) return;
+    const target = notes.find(n => n.id === id);
+    if (target?.content.trim() && !window.confirm(`Permanently delete "${target.title || 'Untitled note'}"? This cannot be undone.`)) {
+      return;
+    }
+    setChatThreads(({ [id]: _removedThread, ...rest }) => rest);
+    setResultsByNote(({ [id]: _removedResult, ...rest }) => rest);
     const remaining = notes.filter(n => n.id !== id);
     setNotes(remaining);
     deleteVaultNote(id);
@@ -191,48 +209,24 @@ export default function App() {
     }
   };
 
+  const updateActiveNote = (patch: Partial<VaultNote>) => {
+    let editedNote: VaultNote | null = null;
+    const updated = notes.map(n => {
+      if (n.id === activeNoteId) {
+        editedNote = { ...n, ...patch, updatedAt: new Date().toISOString() };
+        return editedNote;
+      }
+      return n;
+    });
+    setNotes(updated);
+    if (editedNote) upsertVaultNote(editedNote);
+  };
+
   const handleUpdateContent = (content: string) => {
-    let editedNote: VaultNote | null = null;
-    const updated = notes.map(n => {
-      if (n.id === activeNoteId) {
-        editedNote = {
-          ...n,
-          content,
-          updatedAt: new Date().toISOString(),
-          sensitivityScore: Math.min(1.0, Number((content.length / 1500).toFixed(2)))
-        };
-        return editedNote;
-      }
-      return n;
+    updateActiveNote({
+      content,
+      sensitivityScore: Math.min(1.0, Number((content.length / 1500).toFixed(2)))
     });
-    setNotes(updated);
-    if (editedNote) upsertVaultNote(editedNote);
-  };
-
-  const handleUpdateTitle = (title: string) => {
-    let editedNote: VaultNote | null = null;
-    const updated = notes.map(n => {
-      if (n.id === activeNoteId) {
-        editedNote = { ...n, title, updatedAt: new Date().toISOString() };
-        return editedNote;
-      }
-      return n;
-    });
-    setNotes(updated);
-    if (editedNote) upsertVaultNote(editedNote);
-  };
-
-  const handleUpdateCategory = (category: VaultNote['category']) => {
-    let editedNote: VaultNote | null = null;
-    const updated = notes.map(n => {
-      if (n.id === activeNoteId) {
-        editedNote = { ...n, category, updatedAt: new Date().toISOString() };
-        return editedNote;
-      }
-      return n;
-    });
-    setNotes(updated);
-    if (editedNote) upsertVaultNote(editedNote);
   };
 
   const suggestedQuestions = useMemo(() => {
@@ -257,23 +251,29 @@ export default function App() {
     ];
   }, [activeNote.category]);
 
+  const recordSavings = (result: RouterResult) => {
+    if (result.telemetry.tokensSaved <= 0) return;
+    setCumulativeSavings(prev => ({
+      tokens: prev.tokens + result.telemetry.tokensSaved,
+      cost: Number((prev.cost + result.telemetry.estimatedCostSavedUsd).toFixed(5))
+    }));
+  };
+
   const handleRunAi = async (action: 'summarize' | 'flashcards' | 'deep_synthesis' | 'audit_pii') => {
     if (!activeNote.content.trim()) return;
     const targetNoteId = activeNote.id;
     setIsExecuting(true);
+    setActionError(null);
     setActiveRightTab('output');
+    setMobilePane('assistant');
     try {
       const result = await executeHybridAI(activeNote.content, action, isAirGapped);
       setLatestResult(result);
       setResultsByNote(prev => ({ ...prev, [targetNoteId]: result }));
-      if (result.telemetry.tokensSaved > 0) {
-        setCumulativeSavings(prev => ({
-          tokens: prev.tokens + result.telemetry.tokensSaved,
-          cost: Number((prev.cost + result.telemetry.estimatedCostSavedUsd).toFixed(5))
-        }));
-      }
+      recordSavings(result);
     } catch (err) {
       console.error(err);
+      setActionError('The action could not be completed. Your note is unchanged. Run it again.');
     } finally {
       setIsExecuting(false);
     }
@@ -288,17 +288,21 @@ export default function App() {
       id: `user-${Date.now()}`,
       role: 'user',
       content: question,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      timestamp: timeNow()
     };
 
     const recentHistory = (chatThreads[targetNoteId] || [])
       .filter(m => m.id !== 'welcome')
       .map(m => ({ role: m.role, content: m.content }));
 
-    setChatThreads(prev => ({
-      ...prev,
-      [targetNoteId]: [...(prev[targetNoteId] || [WELCOME_MESSAGE]), userMsg]
-    }));
+    const appendMessage = (msg: ChatMessage) => {
+      setChatThreads(prev => ({
+        ...prev,
+        [targetNoteId]: [...(prev[targetNoteId] || [WELCOME_MESSAGE]), msg]
+      }));
+    };
+
+    appendMessage(userMsg);
     setChatInput('');
     setIsExecuting(true);
     setActiveRightTab('chat');
@@ -307,8 +311,7 @@ export default function App() {
       const result = await executeHybridAI(activeNote.content, 'chat_qa', isAirGapped, question, recentHistory);
       setLatestResult(result);
       setResultsByNote(prev => ({ ...prev, [targetNoteId]: result }));
-
-      const assistantMsg: ChatMessage = {
+      appendMessage({
         id: `asst-${Date.now()}`,
         role: 'assistant',
         content: result.output,
@@ -317,34 +320,17 @@ export default function App() {
         isFallback: result.telemetry.isFallback,
         redactedCount: result.telemetry.redactedEntitiesCount,
         latencyMs: result.telemetry.latencyMs,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-      };
-
-      setChatThreads(prev => ({
-        ...prev,
-        [targetNoteId]: [...(prev[targetNoteId] || [WELCOME_MESSAGE]), assistantMsg]
-      }));
-
-      if (result.telemetry.tokensSaved > 0) {
-        setCumulativeSavings(prev => ({
-          tokens: prev.tokens + result.telemetry.tokensSaved,
-          cost: Number((prev.cost + result.telemetry.estimatedCostSavedUsd).toFixed(5))
-        }));
-      }
+        timestamp: timeNow()
+      });
+      recordSavings(result);
     } catch (err) {
       console.error(err);
-      setChatThreads(prev => ({
-        ...prev,
-        [targetNoteId]: [
-          ...(prev[targetNoteId] || [WELCOME_MESSAGE]),
-          {
-            id: `err-${Date.now()}`,
-            role: 'assistant',
-            content: 'Error processing sovereign query. Please try again.',
-            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-          }
-        ]
-      }));
+      appendMessage({
+        id: `err-${Date.now()}`,
+        role: 'assistant',
+        content: 'That question could not be answered. Ask it again.',
+        timestamp: timeNow()
+      });
     } finally {
       setIsExecuting(false);
     }
@@ -354,21 +340,27 @@ export default function App() {
     setChatThreads(prev => ({ ...prev, [activeNote.id]: [WELCOME_MESSAGE] }));
   };
 
-  const handleCopyMessage = (id: string, text: string) => {
-    navigator.clipboard.writeText(text);
+  const handleAskNote = () => {
+    setActiveRightTab('chat');
+    setMobilePane('assistant');
+    setTimeout(() => chatInputRef.current?.focus(), 50);
+  };
+
+  const handleCopyMessage = async (id: string, text: string) => {
+    if (!(await copyToClipboard(text))) return;
     setCopiedMsgId(id);
     setTimeout(() => setCopiedMsgId(null), 1800);
   };
 
   const handleOpenWireDiff = async () => {
     const raw = activeNote.content;
-    const { sanitizedText, entityCount } = sanitizeAndPseudonymize(raw);
-    const rawHash = await computeSha256(raw);
-    const wireHash = await computeSha256(sanitizedText);
-    setDiffHashes({
+    const { sanitizedText, tokens, entityCount } = sanitizeAndPseudonymize(raw);
+    const [rawHash, wireHash] = await Promise.all([computeSha256(raw), computeSha256(sanitizedText)]);
+    setWireDiff({
       raw: rawHash,
       wire: wireHash,
       sanitized: sanitizedText,
+      replacements: Array.from(new Set(tokens.map(t => t.replacement))),
       count: entityCount
     });
     setShowDiffModal(true);
@@ -392,641 +384,539 @@ ${activeNote.content}
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${activeNote.title.toLowerCase().replace(/[^a-z0-9]/g, '_')}_sovereign.md`;
+    const slug = activeNote.title.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'vaultscribe_note';
+    a.download = `${slug}_sovereign.md`;
     a.click();
-    URL.revokeObjectURL(url);
+    // Revoking synchronously can cancel the download in some browsers
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  const handleCopyOutput = () => {
-    const resultToCopy = activeResult || latestResult;
-    if (!resultToCopy) return;
-    navigator.clipboard.writeText(resultToCopy.output);
+  const handleCopyOutput = async () => {
+    if (!activeResult) return;
+    if (!(await copyToClipboard(activeResult.output))) return;
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
 
+  /** Shows a column on desktop always, and on small screens only when it is the chosen pane. */
+  const paneClass = (pane: MobilePane) => (mobilePane === pane ? 'flex' : 'hidden lg:flex');
+
+  /** Wire payload with every placeholder drawn as a redaction bar. */
+  const wireSegments = useMemo(() => {
+    if (!wireDiff) return [];
+    if (wireDiff.replacements.length === 0) return [{ text: wireDiff.sanitized, masked: false }];
+    const escaped = wireDiff.replacements.map(r => r.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+    return wireDiff.sanitized
+      .split(new RegExp(`(${escaped})`, 'g'))
+      .filter(part => part.length > 0)
+      .map(part => ({ text: part, masked: wireDiff.replacements.includes(part) }));
+  }, [wireDiff]);
+
+  const engineTone = (engine?: string, isFallback?: boolean) =>
+    isFallback ? 'text-warn' : engine?.includes('FLASH') ? 'text-cloud' : 'text-local';
+
   return (
-    <div className="flex flex-col h-screen w-full bg-[#0B0F17] text-slate-100 overflow-hidden font-sans">
-      
-      {/* TOP NAVIGATION & HUD */}
-      <header className="h-16 border-b border-slate-800 bg-[#0F172A]/90 backdrop-blur px-5 flex items-center justify-between z-20 flex-shrink-0">
-        <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-lg bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400 font-bold">
-            <Shield className="w-5 h-5" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="font-extrabold tracking-tight text-white text-base">VaultScribe</span>
-              <span className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                Hybrid AI 2026
-              </span>
-            </div>
-            <p className="text-[11px] text-slate-400">Air-Gapped Sovereign Intelligence Vault</p>
-          </div>
+    <div className="flex h-[100dvh] w-full flex-col overflow-hidden bg-base text-fg">
+
+      {/* TOP BAR */}
+      <header className="flex h-12 shrink-0 items-center justify-between gap-3 px-3 lg:px-4">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-fg text-base">
+            <Shield className="h-3.5 w-3.5" strokeWidth={2.25} aria-hidden="true" />
+          </span>
+          <span className="text-[14px] font-semibold tracking-tight">VaultScribe</span>
+          <span className="hidden truncate text-fg-subtle md:inline">Air-gapped intelligence vault</span>
         </div>
 
-        {/* TELEMETRY ROI TICKER & PROBE BUTTON */}
-        <div className="hidden lg:flex items-center gap-3">
-          <div className="flex items-center gap-4 bg-slate-900/80 border border-slate-800 rounded-lg px-4 py-1.5 text-xs">
-            <div className="flex items-center gap-2">
-              <Cpu className="w-3.5 h-3.5 text-emerald-400" />
-              <span className="text-slate-400">Measured Latency:</span>
-              <span className="font-mono font-bold text-emerald-400">
+        <div className="flex shrink-0 items-center gap-2 lg:gap-4">
+          <dl className="hidden items-center gap-5 text-[12px] xl:flex">
+            <div className="flex items-baseline gap-1.5">
+              <dt className="text-fg-subtle">Measured Latency</dt>
+              <dd className="font-medium tabular-nums text-fg">
                 {latestResult ? `${latestResult.telemetry.latencyMs}ms` : '1ms (Idle)'}
-              </span>
+              </dd>
             </div>
-            <div className="h-3 w-px bg-slate-700" />
-            <div className="flex items-center gap-2">
-              <Zap className="w-3.5 h-3.5 text-amber-400" />
-              <span className="text-slate-400">Tokens Saved:</span>
-              <span className="font-mono font-bold text-amber-300">+{cumulativeSavings.tokens.toLocaleString()}</span>
+            <div className="flex items-baseline gap-1.5">
+              <dt className="text-fg-subtle">Tokens Saved</dt>
+              <dd className="font-medium tabular-nums text-fg">+{cumulativeSavings.tokens.toLocaleString()}</dd>
             </div>
-            <div className="h-3 w-px bg-slate-700" />
-            <div className="flex items-center gap-2">
-              <ShieldCheck className="w-3.5 h-3.5 text-blue-400" />
-              <span className="text-slate-400">Est. API Bill Reduction:</span>
-              <span className="font-mono font-bold text-blue-300">${cumulativeSavings.cost.toFixed(4)}</span>
+            <div className="flex items-baseline gap-1.5">
+              <dt className="text-fg-subtle">Est. API Bill Reduction</dt>
+              <dd className="font-medium tabular-nums text-fg">${cumulativeSavings.cost.toFixed(4)}</dd>
             </div>
-          </div>
+          </dl>
 
           <button
-            onClick={() => setShowDiagModal(true)}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition whitespace-nowrap"
-            title="Inspect Client Hardware & Runtime Capabilities"
+            onClick={handleOpenDiagnostics}
+            className="hidden h-8 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 font-medium text-fg-muted transition-colors hover:bg-white/[0.06] hover:text-fg md:inline-flex"
+            title="Check what this browser and device can run"
           >
-            <Activity className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-            <span>Hardware Probe</span>
+            <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+            Hardware Probe
           </button>
-        </div>
 
-        {/* AIR-GAP FLIGHT MODE TOGGLE */}
-        <div className="flex items-center gap-3 shrink-0">
           <button
+            role="switch"
+            aria-checked={isAirGapped}
             onClick={() => setIsAirGapped(!isAirGapped)}
-            className={`flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all border shadow-sm whitespace-nowrap ${
-              isAirGapped 
-                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 shadow-emerald-500/10'
-                : 'bg-amber-500/15 border-amber-500/40 text-amber-300 shadow-amber-500/10'
+            title={isAirGapped ? 'Nothing leaves this device. Switch off to allow masked cloud requests.' : 'Masked text may be sent to Gemini. Switch on to keep everything on this device.'}
+            className={`flex h-8 items-center gap-2 whitespace-nowrap rounded-full border px-3 font-medium transition-colors ${
+              isAirGapped
+                ? 'border-local/25 bg-local/10 text-local hover:bg-local/15'
+                : 'border-warn/25 bg-warn/10 text-warn hover:bg-warn/15'
             }`}
           >
-            {isAirGapped ? (
-              <>
-                <Lock className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Air-Gap Flight Mode: ON</span>
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-              </>
-            ) : (
-              <>
-                <Unlock className="w-3.5 h-3.5 text-amber-400" />
-                <span>Hybrid Cloud Escalation: ON</span>
-                <span className="w-2 h-2 rounded-full bg-amber-400" />
-              </>
-            )}
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${isAirGapped ? 'animate-pulse bg-local' : 'bg-warn'}`}
+              aria-hidden="true"
+            />
+            {isAirGapped
+              ? <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+              : <Unlock className="h-3.5 w-3.5" aria-hidden="true" />}
+            <span className="hidden sm:inline">
+              {isAirGapped ? 'Air-Gap Flight Mode: ON' : 'Hybrid Cloud Escalation: ON'}
+            </span>
+            <span className="sm:hidden">{isAirGapped ? 'Air-gap on' : 'Cloud on'}</span>
           </button>
         </div>
       </header>
 
-      {/* MAIN 3-COLUMN WORKSPACE */}
-      <div className="flex-1 flex overflow-hidden">
-        
-        {/* LEFT SIDEBAR: NOTES & VECTOR SEARCH */}
-        <aside className="w-72 xl:w-80 border-r border-slate-800 bg-[#0D131F] flex flex-col flex-shrink-0">
-          
-          <div className="p-3 border-b border-slate-800 space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-400">Knowledge Vault</span>
+      {/* WORKSPACE */}
+      <div className="flex min-h-0 flex-1 lg:gap-2 lg:px-2 lg:pb-2">
+
+        {/* NOTES */}
+        <aside className={`${paneClass('notes')} w-full shrink-0 flex-col lg:w-64 xl:w-72`}>
+          <div className="space-y-2 px-2 pb-2 pt-1">
+            <div className="flex items-center justify-between pl-1.5">
+              <h2 className="text-[12px] font-medium text-fg-subtle">Knowledge Vault</h2>
               <button
                 onClick={handleCreateNote}
-                className="flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white transition"
+                className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] font-medium text-fg-muted transition-colors hover:bg-white/[0.06] hover:text-fg"
               >
-                <Plus className="w-3.5 h-3.5" />
-                <span>New Note</span>
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                New Note
               </button>
             </div>
 
-            {/* Offline Vector Search Bar */}
             <div className="relative">
-              <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-500" />
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-subtle" aria-hidden="true" />
               <input
-                type="text"
-                placeholder="100% Offline Vector Search..."
+                type="search"
+                aria-label="Search notes offline"
+                placeholder="Search notes offline"
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
-                className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-900 border border-slate-700/80 rounded-md text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500/50"
+                className="h-8 w-full rounded-md border border-transparent bg-white/[0.05] pl-8 pr-2.5 text-fg placeholder-fg-subtle transition-colors focus:border-line-strong focus:bg-transparent focus:outline-none"
               />
             </div>
           </div>
 
-          {/* Dossiers List with Vector Relevance Badges */}
-          <div className="flex-1 overflow-y-auto p-2 space-y-1.5">
+          <ul className="min-h-0 flex-1 space-y-px overflow-y-auto px-2">
             {filteredNotes.map(note => {
-              const isSelected = note.id === activeNoteId;
-              const hasRelevance = searchQuery.trim().length > 0 && note.relevanceScore !== undefined;
-
+              const isSelected = note.id === activeNote.id;
               return (
-                <div
-                  key={note.id}
-                  onClick={() => setActiveNoteId(note.id)}
-                  className={`p-3 rounded-lg cursor-pointer border transition-all text-left group ${
-                    isSelected 
-                      ? 'bg-slate-800/90 border-emerald-500/40 shadow-sm'
-                      : 'bg-slate-900/40 border-slate-800/80 hover:bg-slate-800/50 hover:border-slate-700'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-1 mb-1">
-                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
-                      {note.category}
+                <li key={note.id} className="group relative">
+                  <button
+                    onClick={() => handleSelectNote(note.id)}
+                    aria-current={isSelected ? 'true' : undefined}
+                    className={`block w-full rounded-md px-2.5 py-2 text-left transition-colors ${
+                      isSelected ? 'bg-white/[0.08]' : 'hover:bg-white/[0.04]'
+                    }`}
+                  >
+                    <span className={`block truncate pr-6 font-medium ${isSelected ? 'text-fg' : 'text-fg-muted group-hover:text-fg'}`}>
+                      {note.title || 'Untitled note'}
                     </span>
-                    <div className="flex items-center gap-1">
-                      {hasRelevance && (
-                        <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 flex items-center gap-0.5">
-                          <Sparkles className="w-2.5 h-2.5" />
+                    <span className="mt-0.5 block truncate text-[12px] text-fg-subtle">
+                      {note.content || 'Empty note'}
+                    </span>
+                    <span className="mt-1 flex items-center justify-between gap-2 text-[11px] text-fg-subtle">
+                      <span className="truncate">{note.category}</span>
+                      {isSearching && note.relevanceScore !== undefined ? (
+                        <span className="shrink-0 font-medium tabular-nums text-local">
                           {Math.round((note.relevanceScore || 0) * 100)}% match
                         </span>
+                      ) : (
+                        <span className="shrink-0 tabular-nums">{formatUpdated(note.updatedAt)}</span>
                       )}
-                      <button 
-                        onClick={(e) => handleDeleteNote(note.id, e)}
-                        className="text-slate-500 hover:text-red-400 opacity-0 group-hover:opacity-100 transition p-0.5"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                  <h4 className="text-xs font-semibold text-slate-200 line-clamp-1 mb-1">
-                    {note.title}
-                  </h4>
-                  <p className="text-[11px] text-slate-400 line-clamp-2 leading-relaxed">
-                    {note.content || 'Empty note...'}
-                  </p>
-                  <div className="mt-2 flex items-center justify-between text-[10px] text-slate-500">
-                    <span>{new Date(note.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-                    <span className="flex items-center gap-1 font-mono text-emerald-400">
-                      <Lock className="w-2.5 h-2.5" />
-                      S(q): {note.sensitivityScore}
                     </span>
-                  </div>
-                </div>
+                  </button>
+                  <button
+                    onClick={(e) => handleDeleteNote(note.id, e)}
+                    disabled={notes.length <= 1}
+                    aria-label={`Delete note: ${note.title || 'Untitled note'}`}
+                    title={notes.length <= 1 ? 'The vault keeps at least one note' : 'Delete note'}
+                    className="absolute right-1.5 top-1.5 rounded p-1 text-fg-subtle opacity-0 transition hover:bg-white/[0.08] hover:text-danger focus-visible:opacity-100 group-hover:opacity-100 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-fg-subtle disabled:group-hover:opacity-30"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </li>
               );
             })}
-          </div>
+            {filteredNotes.length === 0 && (
+              <li className="px-2.5 py-6 text-fg-subtle">
+                No note matches “{searchQuery.trim()}”. Try a different word.
+              </li>
+            )}
+          </ul>
 
-          {/* Air-gap proof footer badge */}
-          <div className="p-3 border-t border-slate-800 bg-slate-900/50 text-[11px] text-slate-400 flex items-center justify-between">
-            <span className="flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-emerald-400" />
-              IndexedDB Persisted
-            </span>
-            <span className="font-mono text-[10px] text-slate-500">Local Sandbox</span>
+          <div className="flex items-center gap-2 px-4 py-2.5 text-[12px] text-fg-subtle">
+            <span className="h-1.5 w-1.5 rounded-full bg-local" aria-hidden="true" />
+            Stored in this browser only
           </div>
         </aside>
 
-        {/* CENTER: NOTE EDITOR & PII SHIELD INSPECTOR */}
-        <main className="flex-1 min-w-0 flex flex-col bg-[#0B0F17] overflow-hidden">
-          
-          {/* Note Editor Header (2-row layout prevents title clipping) */}
-          <div className="px-4 py-3 border-b border-slate-800 space-y-2.5 bg-slate-900/30">
-            <div className="flex items-center justify-between gap-2">
-              <input
-                type="text"
-                value={activeNote.title}
-                onChange={e => handleUpdateTitle(e.target.value)}
-                className="flex-1 min-w-0 text-base font-bold bg-transparent border-0 text-white focus:outline-none focus:ring-0 placeholder-slate-600"
-                placeholder="Note Title..."
-              />
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  disabled={!hasContent}
-                  onClick={handleOpenWireDiff}
-                  className="flex items-center gap-1 text-[11px] font-medium px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition whitespace-nowrap disabled:opacity-40"
-                >
-                  <Eye className="w-3.5 h-3.5 text-blue-400 shrink-0" />
-                  <span>Wire Diff</span>
+        {/* DOCUMENT */}
+        <main className={`${paneClass('doc')} min-w-0 flex-1 flex-col border-line bg-panel max-lg:border-t lg:rounded-xl lg:border`}>
+
+          <div className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-line px-3">
+            <div className="hidden min-w-0 items-center gap-1.5 sm:flex">
+              <span className="shrink-0 text-fg-subtle">{activeNote.category}</span>
+              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-fg-subtle" aria-hidden="true" />
+              <span className="truncate font-medium">{activeNote.title || 'Untitled note'}</span>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5 max-sm:w-full max-sm:justify-between">
+              <div className="flex rounded-md bg-white/[0.05] p-0.5 font-medium">
+                {([['raw', 'Raw Text'], ['shield', 'PII Inspector View']] as const).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    onClick={() => setEditorMode(mode)}
+                    aria-pressed={editorMode === mode}
+                    className={`h-7 whitespace-nowrap rounded px-2.5 transition-colors ${
+                      editorMode === mode ? 'bg-white/[0.1] text-fg' : 'text-fg-subtle hover:text-fg'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button disabled={!hasContent} onClick={handleOpenWireDiff} className={ghostButton}>
+                  <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                  Wire Diff
                 </button>
                 <button
                   disabled={!hasContent}
                   onClick={handleExportDossier}
-                  className="flex items-center gap-1 text-xs font-medium p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition shrink-0 disabled:opacity-40"
-                  title="Export Dossier with SHA-256 Provenance Seal"
+                  className={`${ghostButton} w-8 justify-center px-0`}
+                  aria-label="Export note with SHA-256 seal"
+                  title="Export note with SHA-256 seal"
                 >
-                  <Download className="w-3.5 h-3.5 text-emerald-400" />
-                </button>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5 text-xs text-slate-400">
-                <select
-                  value={activeNote.category}
-                  onChange={e => handleUpdateCategory(e.target.value as VaultNote['category'])}
-                  className="bg-slate-900 border border-slate-700/80 rounded-md px-2 py-1 text-[11px] font-semibold text-slate-200 focus:outline-none focus:border-emerald-500/50 cursor-pointer"
-                >
-                  <option value="Medical/HIPAA">Medical/HIPAA</option>
-                  <option value="Corporate/M&A">Corporate/M&A</option>
-                  <option value="Academic/Research">Academic/Research</option>
-                  <option value="Personal">Personal</option>
-                </select>
-                <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                  Sensitivity: {activeNote.sensitivityScore}
-                </span>
-              </div>
-
-              <div className="flex bg-slate-950 p-0.5 rounded-lg border border-slate-800 text-[11px]">
-                <button
-                  onClick={() => setEditorMode('raw')}
-                  className={`px-2.5 py-1 rounded-md font-medium transition whitespace-nowrap ${
-                    editorMode === 'raw' ? 'bg-slate-800 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  Raw Text
-                </button>
-                <button
-                  onClick={() => setEditorMode('shield')}
-                  className={`px-2.5 py-1 rounded-md font-medium transition flex items-center gap-1 whitespace-nowrap ${
-                    editorMode === 'shield' ? 'bg-emerald-600/30 text-emerald-300 border border-emerald-500/30' : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <Shield className="w-3 h-3 text-emerald-400 shrink-0" />
-                  <span>PII Inspector View</span>
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               </div>
             </div>
           </div>
 
-          {/* Note Workspace Body */}
-          <div className="flex-1 p-4 overflow-hidden flex flex-col">
-            {editorMode === 'raw' ? (
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <div className="mx-auto flex min-h-full w-full max-w-[720px] flex-col px-5 py-8 sm:px-8 lg:py-10">
               <textarea
-                value={activeNote.content}
-                onChange={e => handleUpdateContent(e.target.value)}
-                placeholder="Paste sensitive medical notes, M&A agreements, research journals, or private thoughts..."
-                className="w-full flex-1 p-4 bg-slate-900/40 border border-slate-800 rounded-xl text-slate-200 text-sm font-mono leading-relaxed resize-none focus:outline-none focus:border-emerald-500/40"
+                rows={1}
+                aria-label="Note title"
+                value={activeNote.title}
+                onChange={e => updateActiveNote({ title: e.target.value.replace(/\s*\n\s*/g, ' ') })}
+                placeholder="Untitled note"
+                className="w-full shrink-0 resize-none border-0 bg-transparent p-0 text-[24px] font-semibold leading-tight tracking-[-0.02em] text-fg placeholder-fg-subtle/60 [field-sizing:content] focus:outline-none focus:ring-0"
               />
-            ) : (
-              <div className="w-full flex-1 p-4 bg-slate-900/40 border border-emerald-500/30 rounded-xl overflow-y-auto font-mono text-sm leading-relaxed">
-                <div className="mb-3 pb-2 border-b border-slate-800 flex items-center justify-between text-xs text-slate-400">
-                  <span className="flex items-center gap-1 text-emerald-400 font-semibold">
-                    <ShieldCheck className="w-4 h-4" />
-                    Real-Time Entity Highlight Inspector (All entities stay local)
-                  </span>
-                  <button
-                    onClick={() => setEditorMode('raw')}
-                    className="text-[11px] text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 px-2 py-0.5 rounded border border-emerald-500/30 transition flex items-center gap-1 font-sans font-medium"
-                  >
-                    Switch to Raw Editor
+
+              <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12px] text-fg-subtle">
+                <select
+                  aria-label="Category"
+                  value={activeNote.category}
+                  onChange={e => updateActiveNote({ category: e.target.value as VaultNote['category'] })}
+                  className="h-6 cursor-pointer rounded-md border-0 bg-white/[0.06] px-1.5 text-[12px] font-medium text-fg-muted transition-colors hover:bg-white/[0.1] hover:text-fg focus:outline-none"
+                >
+                  {CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+                </select>
+                <span className="tabular-nums">Sensitivity: {activeNote.sensitivityScore}</span>
+                <span className="tabular-nums">Edited {formatUpdated(activeNote.updatedAt)}</span>
+              </div>
+
+              {editorMode === 'raw' ? (
+                <textarea
+                  aria-label="Note text"
+                  value={activeNote.content}
+                  onChange={e => handleUpdateContent(e.target.value)}
+                  placeholder="Paste or write confidential text here. It is saved in this browser only."
+                  className="mt-6 min-h-[45vh] w-full flex-1 resize-none border-0 bg-transparent p-0 text-[15px] leading-[1.7] text-fg/90 placeholder-fg-subtle/70 [field-sizing:content] focus:outline-none focus:ring-0"
+                />
+              ) : !hasContent ? (
+                <div className="mt-6 text-fg-muted">
+                  <p>This note is empty, so there is nothing to inspect yet.</p>
+                  <button onClick={() => setEditorMode('raw')} className={`${ghostButton} mt-3`}>
+                    Write in Raw Text
                   </button>
                 </div>
-                {!activeNote.content ? (
-                  <div
-                    onClick={() => setEditorMode('raw')}
-                    className="py-12 flex flex-col items-center justify-center text-slate-500 hover:text-slate-300 cursor-pointer transition border border-dashed border-slate-800 hover:border-emerald-500/40 rounded-lg p-6 my-4"
-                  >
-                    <FileText className="w-8 h-8 text-emerald-400/60 mb-2" />
-                    <p className="text-sm font-sans font-medium text-slate-300">This note is currently empty.</p>
-                    <p className="text-xs text-slate-500 mt-1 font-sans">Click anywhere here to switch to Raw Text and type.</p>
+              ) : (
+                <>
+                  <p className="mt-6 flex items-start gap-2 rounded-md border border-line px-3 py-2 text-fg-muted">
+                    <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-local" aria-hidden="true" />
+                    <span>
+                      {highlightedEntityCount === 0
+                        ? 'No personal data detected in this note.'
+                        : `${highlightedEntityCount} ${highlightedEntityCount === 1 ? 'entity is' : 'entities are'} highlighted. Each is swapped for the placeholder beside it before any text leaves this device.`}
+                    </span>
+                  </p>
+                  <div className="mt-5 whitespace-pre-wrap text-[15px] leading-[1.9] text-fg/90">
+                    {visualSegments.map((seg, idx) =>
+                      seg.isPii ? (
+                        <mark key={idx} className="pii-mark" title={`Protected ${seg.type || 'entity'}`}>
+                          {seg.text}
+                          <span className="pii-token">{seg.replacement?.slice(1, -1)}</span>
+                        </mark>
+                      ) : (
+                        <span key={idx}>{seg.text}</span>
+                      )
+                    )}
                   </div>
-                ) : (
-                  <div className="whitespace-pre-wrap">
-                    {visualSegments.map((seg, idx) => {
-                      if (seg.isPii) {
-                        return (
-                          <span
-                            key={idx}
-                            className="bg-amber-500/20 text-amber-200 border border-amber-500/40 rounded px-1.5 py-0.5 mx-0.5 font-bold shadow-sm inline-flex items-center gap-1"
-                            title={`Protected entity: ${seg.type || 'PII'}`}
-                          >
-                            <Lock className="w-2.5 h-2.5 text-amber-400" />
-                            {seg.text}
-                            <span className="text-[9px] font-mono text-amber-400 opacity-80">
-                              {seg.replacement}
-                            </span>
-                          </span>
-                        );
-                      }
-                      return <span key={idx} className="text-slate-300">{seg.text}</span>;
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
+                </>
+              )}
+            </div>
           </div>
 
-          {/* AI ACTION BAR (BOTTOM OF EDITOR) */}
-          <div className="px-4 py-3 border-t border-slate-800 bg-slate-900/60 flex items-center justify-between flex-wrap gap-2">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <button
-                disabled={isExecuting}
-                onClick={() => {
-                  setActiveRightTab('chat');
-                  setTimeout(() => chatInputRef.current?.focus(), 50);
-                }}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 text-xs font-semibold transition whitespace-nowrap disabled:opacity-50"
-              >
-                <MessageSquare className="w-3.5 h-3.5 text-indigo-400" />
-                <span>Ask Note</span>
+          {/* ACTIONS */}
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-line px-3 py-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button disabled={isExecuting} onClick={handleAskNote} className={ghostButton}>
+                <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+                Ask Note
               </button>
-
               <button
                 disabled={isExecuting || !hasContent}
                 onClick={() => handleRunAi('summarize')}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-xs font-semibold transition whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
-                title={!hasContent ? 'Add note content first' : 'Generate on-device summary'}
+                className={ghostButton}
+                title={hasContent ? 'Summarize on this device' : 'Add note text first'}
               >
-                <Zap className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Summary</span>
+                <Zap className="h-3.5 w-3.5" aria-hidden="true" />
+                Summary
               </button>
-
               <button
                 disabled={isExecuting || !hasContent}
                 onClick={() => handleRunAi('flashcards')}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-xs font-semibold transition whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
-                title={!hasContent ? 'Add note content first' : 'Generate local flashcards'}
+                className={ghostButton}
+                title={hasContent ? 'Make flashcards on this device' : 'Add note text first'}
               >
-                <FileText className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Flashcards</span>
+                <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+                Flashcards
               </button>
-
               <button
                 disabled={isExecuting || !hasContent}
                 onClick={() => handleRunAi('audit_pii')}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs font-semibold transition whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
-                title={!hasContent ? 'Add note content first' : 'Audit quarantined PII entities'}
+                className={ghostButton}
+                title={hasContent ? 'Count the personal data found in this note' : 'Add note text first'}
               >
-                <ShieldCheck className="w-3.5 h-3.5 text-blue-400" />
-                <span>Audit PII</span>
+                <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                Audit PII
               </button>
             </div>
 
-            {/* Cloud Escalation Action */}
             <button
               disabled={isExecuting || isAirGapped || !hasContent}
               onClick={() => handleRunAi('deep_synthesis')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition border whitespace-nowrap ${
-                isAirGapped || !hasContent
-                  ? 'bg-slate-800/40 border-slate-800 text-slate-500 cursor-not-allowed'
-                  : 'bg-blue-600 hover:bg-blue-500 text-white border-blue-500 shadow-md shadow-blue-500/20'
-              }`}
-              title={!hasContent ? 'Add note content first' : isAirGapped ? 'Turn off Air-Gap mode to escalate to cloud' : 'Escalate to Gemini Flash'}
+              className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-md bg-cloud-solid px-3 font-medium text-white transition-colors hover:bg-[#1a82ff] disabled:cursor-not-allowed disabled:bg-white/[0.05] disabled:text-fg-subtle"
+              title={!hasContent ? 'Add note text first' : isAirGapped ? 'Switch Air-Gap Flight Mode off to send masked text to Gemini' : 'Send the masked note to Gemini Flash'}
             >
-              <Cloud className="w-3.5 h-3.5" />
-              <span>Escalate to Gemini Flash</span>
+              <Cloud className="h-3.5 w-3.5" aria-hidden="true" />
+              Escalate to Gemini Flash
             </button>
           </div>
         </main>
 
-        {/* RIGHT PANEL: SOVEREIGN CHAT & ACTION OUTPUT */}
-        <aside className="w-[340px] lg:w-[390px] xl:w-[420px] border-l border-slate-800 bg-[#0D131F] flex flex-col flex-shrink-0">
-          
-          {/* TOP TAB CONTROLS */}
-          <div className="p-3 border-b border-slate-800 flex items-center justify-between bg-slate-900/60">
-            <div className="flex bg-slate-950 p-0.5 rounded-lg border border-slate-800 text-xs">
-              <button
-                onClick={() => setActiveRightTab('chat')}
-                className={`px-3 py-1 rounded-md font-semibold transition flex items-center gap-1.5 ${
-                  activeRightTab === 'chat'
-                    ? 'bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 shadow-sm'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <MessageSquare className="w-3.5 h-3.5" />
-                <span>Sovereign Chat</span>
-              </button>
-              <button
-                onClick={() => setActiveRightTab('output')}
-                className={`px-3 py-1 rounded-md font-semibold transition flex items-center gap-1.5 ${
-                  activeRightTab === 'output'
-                    ? 'bg-slate-800 text-white shadow-sm'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <Cpu className="w-3.5 h-3.5" />
-                <span>Action Output</span>
-              </button>
+        {/* ASSISTANT */}
+        <aside className={`${paneClass('assistant')} w-full shrink-0 flex-col border-line bg-panel max-lg:border-t lg:w-[380px] lg:rounded-xl lg:border xl:w-[400px]`}>
+
+          <div className="flex h-11 shrink-0 items-center justify-between border-b border-line px-2">
+            <div role="tablist" className="flex gap-0.5">
+              {([['chat', 'Sovereign Chat'], ['output', 'Action Output']] as const).map(([tab, label]) => (
+                <button
+                  key={tab}
+                  role="tab"
+                  aria-selected={activeRightTab === tab}
+                  onClick={() => setActiveRightTab(tab)}
+                  className={`h-7 rounded-md px-2.5 font-medium transition-colors ${
+                    activeRightTab === tab ? 'bg-white/[0.08] text-fg' : 'text-fg-subtle hover:text-fg'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
 
             {activeRightTab === 'output' && activeResult && (
               <button
                 onClick={handleCopyOutput}
-                className="flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-200 transition"
+                className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-fg-muted transition-colors hover:bg-white/[0.06] hover:text-fg"
               >
-                {copied ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copied ? 'Copied' : 'Copy'}</span>
+                {copied ? <Check className="h-3.5 w-3.5 text-local" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
+                {copied ? 'Copied' : 'Copy'}
               </button>
             )}
           </div>
 
           {activeRightTab === 'chat' ? (
-            /* TAB 1: SOVEREIGN CHAT CONVERSATION */
-            <div className="flex-1 flex flex-col overflow-hidden">
-              {/* Privacy Route Status Banner */}
-              <div className="px-3 py-1.5 bg-slate-950/70 border-b border-slate-800/80 flex items-center justify-between text-[11px]">
-                <span className="flex items-center gap-1.5 text-slate-400 font-medium">
-                  <span className={`w-2 h-2 rounded-full ${isAirGapped ? 'bg-emerald-400 animate-pulse' : 'bg-blue-400'}`} />
-                  {isAirGapped ? 'Air-Gapped: Local Engine' : 'Hybrid Cloud: Sanitized Gemini'}
+            <div className="flex min-h-0 flex-1 flex-col">
+              <div className="flex shrink-0 items-center justify-between gap-3 px-4 pt-3 text-[12px] text-fg-subtle">
+                <span className="flex items-center gap-2">
+                  <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${isAirGapped ? 'bg-local' : 'bg-cloud'}`} aria-hidden="true" />
+                  {isAirGapped
+                    ? 'Answers are computed on this device.'
+                    : 'Personal data is masked before Gemini sees it.'}
                 </span>
-                <div className="flex items-center gap-2">
-                  <span className="text-[10px] font-mono text-slate-500">
-                    {isAirGapped ? 'Zero Egress' : 'PII Masked'}
-                  </span>
-                  {activeChatMessages.length > 1 && (
-                    <button
-                      onClick={handleClearChat}
-                      className="text-[10px] text-slate-400 hover:text-slate-200 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 transition"
-                    >
-                      Clear
-                    </button>
-                  )}
-                </div>
+                {activeChatMessages.length > 1 && (
+                  <button onClick={handleClearChat} className="shrink-0 rounded px-1 transition-colors hover:text-fg">
+                    Clear chat
+                  </button>
+                )}
               </div>
 
-              {/* Chat Message Stream */}
-              <div className="flex-1 p-3 overflow-y-auto space-y-3 font-sans text-xs">
-                {activeChatMessages.map((msg) => (
-                  <div
-                    key={msg.id}
-                    className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
-                  >
-                    <div className="flex items-center gap-1.5 mb-1 px-1 w-full justify-between">
-                      {msg.role === 'user' ? (
-                        <div className="flex items-center gap-1.5 ml-auto">
-                          <span className="text-[10px] text-slate-500">{msg.timestamp}</span>
-                          <span className="text-[10px] font-semibold text-slate-400">You</span>
-                          <User className="w-3 h-3 text-slate-400" />
-                        </div>
-                      ) : (
-                        <>
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <Bot className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                            <span className="text-[10px] font-semibold text-emerald-400">VaultScribe</span>
-                            {(msg.modelLabel || msg.engine) && (
-                              <span className={`text-[9px] font-mono px-1.5 py-0.5 rounded border ${
-                                msg.isFallback
-                                  ? 'bg-amber-500/10 text-amber-300 border-amber-500/30'
-                                  : msg.engine?.includes('FLASH')
-                                    ? 'bg-blue-500/15 text-blue-300 border-blue-500/30'
-                                    : 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
-                              }`}>
-                                {msg.modelLabel || msg.engine}{msg.latencyMs !== undefined ? ` • ${msg.latencyMs}ms` : ''}
-                              </span>
-                            )}
-                            {msg.engine && (
-                              <span className="text-[9px] font-mono text-slate-400">
-                                {msg.engine.includes('FLASH') && !msg.isFallback
-                                  ? `${msg.redactedCount ?? 0} PII re-hydrated`
-                                  : '0B egress'}
-                              </span>
-                            )}
-                          </div>
-                          {msg.id !== 'welcome' && (
-                            <button
-                              onClick={() => handleCopyMessage(msg.id, msg.content)}
-                              className="text-slate-500 hover:text-slate-300 p-0.5 transition shrink-0"
-                              title="Copy response"
-                            >
-                              {copiedMsgId === msg.id ? <CheckCircle2 className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-                            </button>
+              <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4" aria-live="polite">
+                {activeChatMessages.map((msg) =>
+                  msg.role === 'user' ? (
+                    <div key={msg.id} className="flex justify-end">
+                      <div className="max-w-[85%] whitespace-pre-wrap rounded-lg bg-white/[0.08] px-3 py-2 text-[13.5px] leading-[1.55] text-fg">
+                        {msg.content}
+                      </div>
+                    </div>
+                  ) : (
+                    <div key={msg.id} className="space-y-2">
+                      <Markdown text={msg.content} />
+                      {msg.id !== 'welcome' && (
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[12px] text-fg-subtle">
+                          {(msg.modelLabel || msg.engine) && (
+                            <span className={`font-medium ${engineTone(msg.engine, msg.isFallback)}`}>
+                              {msg.modelLabel || msg.engine}
+                            </span>
                           )}
-                        </>
+                          {msg.latencyMs !== undefined && <span className="tabular-nums">{msg.latencyMs}ms</span>}
+                          {msg.engine && (
+                            <span>
+                              {msg.isFallback
+                                ? 'Cloud unreachable, answered on this device'
+                                : msg.engine.includes('FLASH')
+                                  ? `${msg.redactedCount ?? 0} entities masked, restored here`
+                                  : 'Nothing left this device'}
+                            </span>
+                          )}
+                          <button
+                            onClick={() => handleCopyMessage(msg.id, msg.content)}
+                            className="ml-auto rounded p-1 transition-colors hover:bg-white/[0.06] hover:text-fg"
+                            aria-label="Copy answer"
+                            title="Copy answer"
+                          >
+                            {copiedMsgId === msg.id ? <Check className="h-3.5 w-3.5 text-local" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
+                          </button>
+                        </div>
                       )}
                     </div>
-                    <div
-                      className={`p-3 rounded-xl leading-relaxed ${
-                        msg.role === 'user'
-                          ? 'bg-slate-800/90 text-slate-100 border border-slate-700/80 max-w-[88%] text-[12.5px] whitespace-pre-wrap'
-                          : 'bg-slate-900/95 text-slate-200 border border-slate-800/90 w-full shadow-md'
-                      }`}
-                    >
-                      {msg.role === 'user' ? msg.content : renderMarkdown(msg.content)}
-                    </div>
-                  </div>
-                ))}
+                  )
+                )}
 
-                {/* Suggested Questions */}
                 {hasContent && activeChatMessages.length <= 1 && (
-                  <div className="p-3 my-2 bg-slate-950/60 border border-slate-800/80 rounded-xl space-y-2">
-                    <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-400">
-                      <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>Suggested questions for this dossier:</span>
-                    </div>
-                    <div className="space-y-1.5">
-                      {suggestedQuestions.map((q, idx) => (
-                        <button
-                          key={idx}
-                          disabled={isExecuting}
-                          onClick={() => handleSendChat(q)}
-                          className="w-full text-left text-xs p-2 rounded-lg bg-slate-900/80 hover:bg-slate-800 text-slate-300 hover:text-emerald-300 border border-slate-800/80 hover:border-emerald-500/30 transition flex items-center justify-between gap-2 group disabled:opacity-50"
-                        >
-                          <span className="line-clamp-1">{q}</span>
-                          <span className="text-[10px] text-slate-500 group-hover:text-emerald-400 font-mono shrink-0">Ask &rarr;</span>
-                        </button>
-                      ))}
-                    </div>
+                  <div className="space-y-1.5">
+                    {suggestedQuestions.map((q) => (
+                      <button
+                        key={q}
+                        disabled={isExecuting}
+                        onClick={() => handleSendChat(q)}
+                        className="block w-full rounded-md border border-line px-3 py-2 text-left text-fg-muted transition-colors hover:border-line-strong hover:bg-white/[0.04] hover:text-fg disabled:opacity-50"
+                      >
+                        {q}
+                      </button>
+                    ))}
                   </div>
                 )}
 
                 {!hasContent && (
-                  <div className="p-3 my-2 bg-slate-950/60 border border-dashed border-slate-800 rounded-xl text-[11px] text-slate-400 text-center">
-                    Type or paste confidential text in the editor on the left first to start asking questions about it.
-                  </div>
+                  <p className="rounded-md border border-dashed border-line-strong px-3 py-2.5 text-fg-muted">
+                    This note is empty. Add text to the note, then ask about it here.
+                  </p>
                 )}
 
-                {/* Loading indicator */}
                 {isExecuting && (
-                  <div className="flex items-center gap-2 p-3 bg-slate-900/70 border border-emerald-500/20 rounded-xl text-xs text-slate-400 font-mono">
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-400" />
-                    <span>Processing sovereign query on {isAirGapped ? 'local device' : 'Gemini Flash'}...</span>
+                  <div className="flex items-center gap-2 text-fg-muted" role="status">
+                    <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    {isAirGapped ? 'Reading the note on this device' : 'Asking Gemini with masked text'}
                   </div>
                 )}
                 <div ref={chatEndRef} />
               </div>
 
-              {/* Chat Input Bar */}
               <form
                 onSubmit={(e) => { e.preventDefault(); handleSendChat(); }}
-                className="p-2.5 border-t border-slate-800 bg-slate-950 flex items-center gap-2"
+                className="m-3 mt-0 flex shrink-0 items-center gap-2 rounded-lg border border-line-strong bg-white/[0.03] py-1.5 pl-3 pr-1.5 transition-colors focus-within:border-white/30"
               >
                 <input
                   ref={chatInputRef}
                   type="text"
+                  aria-label="Question about this note"
                   value={chatInput}
                   onChange={(e) => setChatInput(e.target.value)}
-                  placeholder={hasContent ? 'Ask a confidential question about this note...' : 'Add note content first to ask questions...'}
+                  placeholder={hasContent ? 'Ask about this note' : 'Add note text first'}
                   disabled={isExecuting || !hasContent}
-                  className="flex-1 bg-slate-900/90 border border-slate-700/80 focus:border-emerald-500/50 rounded-lg px-3 py-2 text-xs text-slate-200 placeholder-slate-500 focus:outline-none disabled:opacity-50"
+                  className="h-7 min-w-0 flex-1 border-0 bg-transparent p-0 text-[13.5px] text-fg placeholder-fg-subtle focus:outline-none focus:ring-0 disabled:opacity-50"
                 />
                 <button
                   type="submit"
                   disabled={isExecuting || !chatInput.trim() || !hasContent}
-                  className="p-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white transition flex items-center justify-center flex-shrink-0"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-fg text-base transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:bg-white/[0.1] disabled:text-fg-subtle"
+                  aria-label="Send question"
                   title="Send question"
                 >
-                  <Send className="w-3.5 h-3.5" />
+                  <ArrowUp className="h-4 w-4" aria-hidden="true" />
                 </button>
               </form>
             </div>
           ) : (
-            /* TAB 2: ACTION OUTPUT & TELEMETRY */
-            <div className="flex-1 flex flex-col overflow-hidden">
-              {/* Active Engine Badge & Real Measured Benchmarks */}
+            <div className="flex min-h-0 flex-1 flex-col">
               {activeResult && (
-                <div className="p-3 bg-slate-900/80 border-b border-slate-800 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[10px] uppercase font-bold text-slate-400">Execution Model</span>
-                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                      activeResult.telemetry.isFallback
-                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                        : activeResult.telemetry.engine.includes('FLASH')
-                          ? 'bg-blue-500/20 text-blue-300 border-blue-500/40'
-                          : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                    }`}>
+                <dl className="grid shrink-0 grid-cols-3 gap-x-3 gap-y-3 border-b border-line px-4 py-3.5">
+                  <div className="col-span-3 flex items-baseline justify-between gap-2">
+                    <dt className="text-[12px] text-fg-subtle">Ran on</dt>
+                    <dd className={`font-medium ${engineTone(activeResult.telemetry.engine, activeResult.telemetry.isFallback)}`}>
                       {activeResult.telemetry.modelLabel}
-                    </span>
+                    </dd>
                   </div>
-                  <div className="grid grid-cols-3 gap-1.5 text-[11px] font-mono">
-                    <div className="bg-slate-950 p-2 rounded border border-slate-800">
-                      <span className="text-slate-500 block text-[9px]">LATENCY</span>
-                      <span className="font-bold text-emerald-400">{activeResult.telemetry.latencyMs}ms</span>
-                    </div>
-                    <div className="bg-slate-950 p-2 rounded border border-slate-800">
-                      <span className="text-slate-500 block text-[9px]">SHIELDED</span>
-                      <span className="font-bold text-blue-400">{activeResult.telemetry.redactedEntitiesCount} PII</span>
-                    </div>
-                    <div className="bg-slate-950 p-2 rounded border border-slate-800">
-                      <span className="text-slate-500 block text-[9px]">SAVED</span>
-                      <span className="font-bold text-amber-400">+{activeResult.telemetry.tokensSaved}</span>
-                    </div>
+                  <div>
+                    <dt className="text-[12px] text-fg-subtle">Latency</dt>
+                    <dd className="mt-0.5 text-[15px] font-medium tabular-nums">{activeResult.telemetry.latencyMs}ms</dd>
                   </div>
-                </div>
+                  <div>
+                    <dt className="text-[12px] text-fg-subtle">Entities shielded</dt>
+                    <dd className="mt-0.5 text-[15px] font-medium tabular-nums">{activeResult.telemetry.redactedEntitiesCount}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-[12px] text-fg-subtle">Tokens saved</dt>
+                    <dd className="mt-0.5 text-[15px] font-medium tabular-nums">+{activeResult.telemetry.tokensSaved}</dd>
+                  </div>
+                </dl>
               )}
 
-              {/* AI Response Text (Rendered Clean Markdown) */}
-              <div className="flex-1 p-4 overflow-y-auto">
+              <div className="min-h-0 flex-1 overflow-y-auto p-4">
                 {isExecuting ? (
-                  <div className="h-full flex flex-col items-center justify-center text-slate-400 gap-3">
-                    <RefreshCw className="w-6 h-6 animate-spin text-emerald-400" />
-                    <p className="text-xs font-semibold">Executing sovereign hybrid task...</p>
-                    <span className="text-[10px] text-slate-500 font-mono">Probing hardware and quarantine buffers</span>
+                  <div className="flex h-full items-center justify-center gap-2 text-fg-muted" role="status">
+                    <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    Working on the note
                   </div>
+                ) : actionError ? (
+                  <p role="alert" className="rounded-md border border-danger/30 bg-danger/10 px-3 py-2.5 text-danger">
+                    {actionError}
+                  </p>
                 ) : activeResult ? (
-                  <div className="bg-slate-900/60 border border-slate-800/80 rounded-xl p-3.5 shadow-inner">
-                    {renderMarkdown(activeResult.output)}
-                  </div>
+                  <Markdown text={activeResult.output} />
                 ) : (
-                  <div className="h-full flex flex-col items-center justify-center text-slate-500 text-center p-6 space-y-2">
-                    <ShieldCheck className="w-8 h-8 text-slate-600 mb-1" />
-                    <p className="font-semibold text-slate-400">Ready for Sovereign Execution</p>
-                    <p className="text-[11px]">Select a note or trigger Summary, Flashcards, PII Audit, or Cloud Escalation below.</p>
+                  <div className="flex h-full flex-col items-center justify-center px-6 text-center">
+                    <p className="font-medium text-fg">Nothing has run on this note yet</p>
+                    <p className="mt-1 text-fg-subtle">
+                      Use Summary, Flashcards or Audit PII under the note. Results appear here.
+                    </p>
                   </div>
                 )}
               </div>
 
-              {/* Cryptographic SHA-256 Proof Banner */}
               {activeResult && (
-                <div className="p-3 border-t border-slate-800 bg-slate-950 text-[10px] font-mono text-slate-400 flex items-center justify-between">
-                  <span className="flex items-center gap-1">
-                    <Hash className="w-3 h-3 text-emerald-400" />
-                    Proof Hash:
-                  </span>
-                  <span className="text-slate-300 truncate max-w-[200px]">{activeResult.rawPayloadHash}</span>
+                <div className="flex shrink-0 items-center gap-3 border-t border-line px-4 py-2.5 text-[12px] text-fg-subtle">
+                  <span className="shrink-0">SHA-256 of note</span>
+                  <span className="truncate font-mono text-fg-muted" title={activeResult.rawPayloadHash}>{activeResult.rawPayloadHash}</span>
                 </div>
               )}
             </div>
@@ -1034,135 +924,161 @@ ${activeNote.content}
         </aside>
       </div>
 
-      {/* HARDWARE DIAGNOSTICS PROBE MODAL */}
+      {/* SMALL-SCREEN PANE SWITCHER */}
+      <nav className="flex shrink-0 border-t border-line bg-base lg:hidden" aria-label="Sections">
+        {([
+          ['notes', 'Vault', Shield],
+          ['doc', 'Note', FileText],
+          ['assistant', 'Assistant', MessageSquare]
+        ] as const).map(([pane, label, Icon]) => (
+          <button
+            key={pane}
+            onClick={() => setMobilePane(pane)}
+            aria-current={mobilePane === pane ? 'page' : undefined}
+            className={`flex flex-1 flex-col items-center gap-1 py-2 text-[11px] font-medium transition-colors ${
+              mobilePane === pane ? 'text-fg' : 'text-fg-subtle hover:text-fg'
+            }`}
+          >
+            <Icon className="h-[18px] w-[18px]" aria-hidden="true" />
+            {label}
+          </button>
+        ))}
+      </nav>
+
+      {/* HARDWARE DIAGNOSTICS */}
       {showDiagModal && hardwareDiag && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-6">
-          <div className="bg-[#0D131F] border border-slate-700 rounded-2xl w-full max-w-lg flex flex-col shadow-2xl overflow-hidden">
-            <div className="p-4 border-b border-slate-800 flex items-center justify-between bg-slate-900/80">
-              <div className="flex items-center gap-2">
-                <Activity className="w-5 h-5 text-emerald-400" />
-                <h3 className="text-sm font-bold text-white">Client Hardware & AI Runtime Diagnostics</h3>
+        <div
+          className="dialog-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 sm:p-6"
+          onClick={() => setShowDiagModal(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="diag-title"
+            onClick={e => e.stopPropagation()}
+            className="dialog-panel flex w-full max-w-md flex-col rounded-xl border border-line-strong bg-panel"
+          >
+            <div className="flex items-start justify-between gap-4 px-5 pt-4">
+              <div>
+                <h3 id="diag-title" className="text-[15px] font-semibold">Hardware Probe</h3>
+                <p className="mt-0.5 text-fg-subtle">What this browser and device can run right now.</p>
               </div>
-              <button
-                onClick={() => setShowDiagModal(false)}
-                className="text-xs font-semibold px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300"
-              >
-                Close
-              </button>
+              <button onClick={() => setShowDiagModal(false)} className={ghostButton}>Close</button>
             </div>
-            <div className="p-4 space-y-3 text-xs font-mono">
-              <div className="flex items-center justify-between p-2.5 bg-slate-950 rounded border border-slate-800">
-                <span className="text-slate-400 flex items-center gap-2">
-                  <Cpu className="w-4 h-4 text-emerald-400" />
-                  Chrome Built-in AI (Prompt API):
-                </span>
-                <span className={`font-semibold ${hardwareDiag.chromePromptApiAvailable ? 'text-emerald-400' : 'text-amber-400'}`}>
-                  {hardwareDiag.chromePromptApiStatus}
-                </span>
-              </div>
-              <div className="flex items-center justify-between p-2.5 bg-slate-950 rounded border border-slate-800">
-                <span className="text-slate-400 flex items-center gap-2">
-                  <Zap className="w-4 h-4 text-emerald-400" />
-                  WebGPU Hardware Acceleration:
-                </span>
-                <span className={`font-semibold ${hardwareDiag.webGpuSupported ? 'text-emerald-400' : 'text-slate-400'}`}>
-                  {hardwareDiag.webGpuSupported ? 'Available (Active)' : 'Not Supported / CPU Mode'}
-                </span>
-              </div>
-              <div className="flex items-center justify-between p-2.5 bg-slate-950 rounded border border-slate-800">
-                <span className="text-slate-400 flex items-center gap-2">
-                  <Database className="w-4 h-4 text-emerald-400" />
-                  IndexedDB Storage Persisted:
-                </span>
-                <span className="font-semibold text-emerald-400">VaultScribeDB (Active)</span>
-              </div>
-              <div className="flex items-center justify-between p-2.5 bg-slate-950 rounded border border-slate-800">
-                <span className="text-slate-400 flex items-center gap-2">
-                  <Server className="w-4 h-4 text-emerald-400" />
-                  Firebase AI Logic Project:
-                </span>
-                <span className="font-semibold text-blue-400">vaultscribe-ai-8428c (Gemini 3.5 Flash Lite)</span>
-              </div>
-              <div className="flex items-center justify-between p-2.5 bg-slate-950 rounded border border-slate-800">
-                <span className="text-slate-400 flex items-center gap-2">
-                  <Globe className="w-4 h-4 text-emerald-400" />
-                  Network State:
-                </span>
-                <span className="font-semibold text-slate-200">
-                  {hardwareDiag.navigatorOnline ? 'Online (Air-Gap Ready)' : 'Offline (Air-Gapped)'}
-                </span>
-              </div>
-            </div>
-            <div className="p-3 bg-slate-900 border-t border-slate-800 text-[11px] text-slate-400 text-center">
-              All runtime checks executed directly on client environment.
-            </div>
+            <dl className="divide-y divide-white/[0.06] px-5 pb-3 pt-2">
+              {[
+                {
+                  label: 'Chrome built-in AI (Prompt API)',
+                  value: hardwareDiag.chromePromptApiStatus,
+                  tone: hardwareDiag.chromePromptApiAvailable ? 'text-local' : 'text-warn'
+                },
+                {
+                  label: 'WebGPU acceleration',
+                  value: hardwareDiag.webGpuSupported ? 'Available' : 'Not supported, CPU mode',
+                  tone: hardwareDiag.webGpuSupported ? 'text-local' : 'text-fg-muted'
+                },
+                {
+                  label: 'Local storage',
+                  value: `IndexedDB, ${hardwareDiag.storageEstimateMb} MB used`,
+                  tone: 'text-local'
+                },
+                {
+                  label: 'Processor and memory',
+                  value: `${hardwareDiag.cores} cores, ${hardwareDiag.memoryGb} GB`,
+                  tone: 'text-fg'
+                },
+                {
+                  label: 'Cloud route (Firebase AI Logic)',
+                  value: `${FIREBASE_PROJECT_ID}, ${CLOUD_MODELS[0]}`,
+                  tone: 'text-cloud'
+                },
+                {
+                  label: 'App Check',
+                  value: APP_CHECK_MODE === 'recaptcha' ? 'On, reCAPTCHA v3' : APP_CHECK_MODE === 'debug' ? 'On, debug token' : 'Not configured',
+                  tone: APP_CHECK_MODE === 'off' ? 'text-warn' : 'text-local'
+                },
+                {
+                  label: 'Network',
+                  value: hardwareDiag.navigatorOnline ? 'Online' : 'Offline, local engine only',
+                  tone: 'text-fg'
+                }
+              ].map(row => (
+                <div key={row.label} className="flex items-baseline justify-between gap-4 py-2.5">
+                  <dt className="text-fg-muted">{row.label}</dt>
+                  <dd className={`text-right font-medium ${row.tone}`}>{row.value}</dd>
+                </div>
+              ))}
+            </dl>
           </div>
         </div>
       )}
 
-      {/* ZERO-KNOWLEDGE WIRE DIFF MODAL */}
-      {showDiffModal && diffHashes && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-6">
-          <div className="bg-[#0D131F] border border-slate-700 rounded-2xl w-full max-w-4xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden">
-            
-            <div className="p-4 border-b border-slate-800 flex items-center justify-between bg-slate-900/80">
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="w-5 h-5 text-emerald-400" />
-                <div>
-                  <h3 className="text-sm font-bold text-white">Zero-Knowledge Wire Diff & PII Quarantine Audit</h3>
-                  <p className="text-[11px] text-slate-400">Mathematical proof of zero raw identifier leakage before cloud transmission</p>
-                </div>
+      {/* WIRE DIFF */}
+      {showDiffModal && wireDiff && (
+        <div
+          className="dialog-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 sm:p-6"
+          onClick={() => setShowDiffModal(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="diff-title"
+            onClick={e => e.stopPropagation()}
+            className="dialog-panel flex max-h-[90dvh] w-full max-w-5xl flex-col rounded-xl border border-line-strong bg-panel"
+          >
+            <div className="flex shrink-0 items-start justify-between gap-4 border-b border-line px-5 py-4">
+              <div>
+                <h3 id="diff-title" className="text-[15px] font-semibold">Wire Diff</h3>
+                <p className="mt-0.5 text-fg-subtle">
+                  The note as it is stored here, beside the exact text a cloud request would carry.
+                </p>
               </div>
-              <button
-                onClick={() => setShowDiffModal(false)}
-                className="text-xs font-semibold px-3 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300"
-              >
-                Close
-              </button>
+              <button onClick={() => setShowDiffModal(false)} className={ghostButton}>Close</button>
             </div>
 
-            <div className="flex-1 grid grid-cols-2 gap-4 p-4 overflow-y-auto">
-              
-              {/* Left Column: Local Raw Vault */}
-              <div className="flex flex-col bg-slate-950 border border-slate-800 rounded-xl p-3">
-                <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-800">
-                  <span className="text-xs font-bold text-emerald-400">1. Client-Side Vault (In-Memory RAM)</span>
-                  <span className="text-[10px] font-mono text-slate-500">RAW DATA</span>
-                </div>
-                <div className="text-[11px] font-mono text-slate-300 whitespace-pre-wrap overflow-y-auto max-h-72">
+            <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto md:grid-cols-2 md:divide-x md:divide-white/[0.08]">
+              <section className="flex flex-col px-5 py-4">
+                <h4 className="flex items-center gap-2 font-medium text-local">
+                  <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                  Stays in this browser
+                </h4>
+                <div className="mt-3 flex-1 whitespace-pre-wrap text-[13.5px] leading-[1.75] text-fg/90">
                   {activeNote.content}
                 </div>
-                <div className="mt-3 pt-2 border-t border-slate-800 text-[10px] font-mono text-slate-400 truncate">
-                  SHA-256: <span className="text-emerald-400">{diffHashes.raw}</span>
-                </div>
-              </div>
+                <p className="mt-5 border-t border-line pt-3 text-[12px] text-fg-subtle">
+                  SHA-256
+                  <span className="mt-0.5 block break-all font-mono text-fg-muted">{wireDiff.raw}</span>
+                </p>
+              </section>
 
-              {/* Right Column: Outgoing Wire Payload */}
-              <div className="flex flex-col bg-slate-950 border border-slate-800 rounded-xl p-3">
-                <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-800">
-                  <span className="text-xs font-bold text-blue-400">2. Outgoing Wire Payload (TLS Egress)</span>
-                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-300">
-                    {diffHashes.count} Entities Masked
+              <section className="flex flex-col px-5 py-4 max-md:border-t max-md:border-line">
+                <h4 className="flex items-center justify-between gap-2 font-medium text-cloud">
+                  <span className="flex items-center gap-2">
+                    <Cloud className="h-3.5 w-3.5" aria-hidden="true" />
+                    Sent to the cloud
                   </span>
+                  <span className="font-normal tabular-nums text-fg-subtle">
+                    {wireDiff.count} {wireDiff.count === 1 ? 'entity' : 'entities'} masked
+                  </span>
+                </h4>
+                <div className="mt-3 flex-1 whitespace-pre-wrap text-[13.5px] leading-[1.75] text-fg/90">
+                  {wireSegments.map((seg, idx) =>
+                    seg.masked
+                      ? <span key={idx} className="wire-token">{seg.text.slice(1, -1)}</span>
+                      : <span key={idx}>{seg.text}</span>
+                  )}
                 </div>
-                <div className="text-[11px] font-mono text-blue-200/90 whitespace-pre-wrap overflow-y-auto max-h-72">
-                  {diffHashes.sanitized}
-                </div>
-                <div className="mt-3 pt-2 border-t border-slate-800 text-[10px] font-mono text-slate-400 truncate">
-                  SHA-256: <span className="text-blue-400">{diffHashes.wire}</span>
-                </div>
-              </div>
+                <p className="mt-5 border-t border-line pt-3 text-[12px] text-fg-subtle">
+                  SHA-256
+                  <span className="mt-0.5 block break-all font-mono text-fg-muted">{wireDiff.wire}</span>
+                </p>
+              </section>
             </div>
 
-            <div className="p-3 bg-slate-900 border-t border-slate-800 text-xs text-slate-400 flex items-center justify-between">
-              <span className="flex items-center gap-1.5 text-emerald-300 font-semibold">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                Zero Raw PII Leaves Local Sandbox
-              </span>
-              <span className="text-[11px] text-slate-500 font-mono">
-                Tokens Re-Hydrated Client-Side on Return
-              </span>
-            </div>
+            <p className="flex shrink-0 items-start gap-2 border-t border-line px-5 py-3 text-fg-muted">
+              <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-local" aria-hidden="true" />
+              No raw identifier appears in the outgoing text. Placeholders are swapped back on this device when the answer returns.
+            </p>
           </div>
         </div>
       )}

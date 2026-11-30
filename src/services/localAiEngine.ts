@@ -121,7 +121,7 @@ export function generateLocalSummary(text: string): string {
   });
 
   scoredSentences.sort((a, b) => b.score - a.score);
-  const topPoints = scoredSentences.slice(0, 4).map(item => `- ${item.sentence}`);
+  const topPoints = scoredSentences.slice(0, 4).map(item => `- ${stripListMarker(item.sentence)}`);
 
   return `### Key Extracted Highlights\n${topPoints.join('\n')}`;
 }
@@ -158,5 +158,10 @@ export function answerLocalQuestion(text: string, question: string): string {
     return `No direct match found in this note. Closest context:\n- ${sentences[0]}`;
   }
 
-  return matching.map(m => `- ${m}`).join('\n');
+  return matching.map(m => `- ${stripListMarker(m)}`).join('\n');
+}
+
+/** Source lines may already be list items ("1. Temozolomide ..."); avoid rendering "• 1. ...". */
+function stripListMarker(line: string): string {
+  return line.replace(/^(?:\d+\.|[-*•])\s+/, '');
 }

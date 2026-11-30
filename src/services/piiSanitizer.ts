@@ -22,87 +22,139 @@ function hashString(str: string): number {
   return hash;
 }
 
-export function sanitizeAndPseudonymize(rawText: string): SanitizeResult {
+const KNOWN_INSTITUTIONS: { name: string; replacement: string; type: RedactionToken['type'] }[] = [
+  { name: 'Mount Zion Comprehensive Cancer Center', replacement: '[REGIONAL_HOSPITAL_SYS]', type: 'MEDICAL' },
+  { name: 'Stanford Neurosurgical Oncology', replacement: '[TIER1_RESEARCH_CLINIC]', type: 'MEDICAL' },
+  { name: 'Stanford Comprehensive Cancer Center', replacement: '[TIER1_RESEARCH_CLINIC]', type: 'MEDICAL' },
+  { name: 'Synthetix Neural Systems Ltd', replacement: '[TARGET_ACQUISITION_CO]', type: 'FINANCIAL' },
+  { name: 'Neuromorphic Labs Inc', replacement: '[TARGET_ACQUISITION_CO]', type: 'FINANCIAL' },
+  { name: 'Horizon Ventures Global', replacement: '[LEAD_SPONSOR_FUND]', type: 'FINANCIAL' }
+];
+
+/**
+ * @param knownTokens Entities already quarantined elsewhere (e.g. the active note). A short form in
+ *   this text ("Dr. Reynolds") is mapped onto the known entity ("Dr. Marcus Reynolds") instead of
+ *   receiving an unrelated placeholder, so chat questions stay linked to the note's context.
+ */
+export function sanitizeAndPseudonymize(rawText: string, knownTokens: RedactionToken[] = []): SanitizeResult {
   const tokens: RedactionToken[] = [];
+  const replacementOwner = new Map<string, string>(); // replacement -> first original that claimed it
   let workingText = rawText;
 
-  const registerToken = (match: string, type: RedactionToken['type'], prefix: string) => {
-    if (tokens.some(t => t.original === match)) return;
-    const tokenHash = Math.abs(hashString(match)).toString(16).toUpperCase().slice(0, 4);
-    const replacement = `[${prefix}_${tokenHash}]`;
-    tokens.push({ original: match, replacement, type });
-    workingText = workingText.split(match).join(replacement);
+  /**
+   * Registers `original` under `replacement` and masks every occurrence in the working text.
+   * Distinct originals that collide on a replacement get a numeric suffix so re-hydration stays
+   * unambiguous. `alias` deliberately shares the replacement of the same real-world entity
+   * (e.g. "Sarah Chen" reuses the token already assigned to "Dr. Sarah Chen").
+   */
+  const register = (
+    original: string,
+    type: RedactionToken['type'],
+    replacement: string,
+    alias = false
+  ): string | null => {
+    if (!original) return null;
+    const existing = tokens.find(t => t.original === original);
+    if (existing) return existing.replacement;
+    if (!workingText.includes(original)) return null;
+
+    let finalReplacement = replacement;
+    if (!alias) {
+      let n = 2;
+      while (replacementOwner.has(finalReplacement) && replacementOwner.get(finalReplacement) !== original) {
+        finalReplacement = `${replacement.slice(0, -1)}_${n++}]`;
+      }
+    }
+    if (!replacementOwner.has(finalReplacement)) replacementOwner.set(finalReplacement, original);
+
+    tokens.push({ original, replacement: finalReplacement, type });
+    workingText = workingText.split(original).join(finalReplacement);
+    return finalReplacement;
   };
 
-  // 1. SSN Regex
-  const ssnRegex = /\b\d{3}-\d{2}-\d{4}\b/g;
-  const ssnMatches = rawText.match(ssnRegex) || [];
-  for (const match of ssnMatches) {
-    registerToken(match, 'SSN', 'SSN');
+  const registerHashed = (original: string, type: RedactionToken['type'], prefix: string) => {
+    const tokenHash = Math.abs(hashString(original)).toString(16).toUpperCase().padStart(4, '0').slice(0, 4);
+    return register(original, type, `[${prefix}_${tokenHash}]`);
+  };
+
+  // 1. SSN
+  for (const match of rawText.match(/\b\d{3}-\d{2}-\d{4}\b/g) || []) {
+    registerHashed(match, 'SSN', 'SSN');
   }
 
-  // 2. Email Regex
-  const emailRegex = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b/g;
-  const emailMatches = rawText.match(emailRegex) || [];
-  for (const match of emailMatches) {
-    registerToken(match, 'EMAIL', 'EMAIL');
+  // 2. Email
+  for (const match of rawText.match(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g) || []) {
+    registerHashed(match, 'EMAIL', 'EMAIL');
   }
 
-  // 3. Phone numbers (handle optional leading +country code properly without \b before +)
-  const phoneRegex = /(?:\+\d{1,3}[ \t.-]?|\b)\(?\d{3}\)?[ \t.-]?\d{3}[ \t.-]?\d{4}\b/g;
-  const phoneMatches = rawText.match(phoneRegex) || [];
-  for (const match of phoneMatches) {
-    registerToken(match.trim(), 'PHONE', 'PHONE');
+  // 3. Phone numbers: optional +country code; a leading "(" of the area code stays inside the match
+  const phoneRegex = /(?:\+\d{1,3}[ \t.-]?|\b|(?<![\w)])(?=\())\(?\d{3}\)?[ \t.-]?\d{3}[ \t.-]?\d{4}\b/g;
+  for (const match of rawText.match(phoneRegex) || []) {
+    registerHashed(match.trim(), 'PHONE', 'PHONE');
   }
 
-  // 4. Financial Figures
-  const financialRegex = /\$\d{1,3}(?:,\d{3})*(?:\.\d+)?(?:[ \t]*(?:million|billion|M|B|USD|k))?/gi;
-  const finMatches = rawText.match(financialRegex) || [];
-  for (const match of finMatches) {
-    if (match.length > 3) {
-      registerToken(match.trim(), 'FINANCIAL', 'FINANCIAL');
-    }
+  // 4. Financial figures ("$8M", "$142,000,000 USD", "$14.2 million")
+  const financialRegex = /\$\d{1,3}(?:,\d{3})*(?:\.\d+)?(?:[ \t]*(?:million|billion|M|B|USD|k)\b)?/gi;
+  for (const match of rawText.match(financialRegex) || []) {
+    const figure = match.trim();
+    if (figure.length > 2) registerHashed(figure, 'FINANCIAL', 'FINANCIAL');
   }
 
-  // 5. Known institutions & medical systems (run before labeled-field NER so entities keep specific tags)
-  const institutionalEntities = [
-    { name: 'Mount Zion Comprehensive Cancer Center', replacement: '[REGIONAL_HOSPITAL_SYS]', type: 'MEDICAL' as const },
-    { name: 'Stanford Neurosurgical Oncology', replacement: '[TIER1_RESEARCH_CLINIC]', type: 'MEDICAL' as const },
-    { name: 'Stanford Comprehensive Cancer Center', replacement: '[TIER1_RESEARCH_CLINIC]', type: 'MEDICAL' as const },
-    { name: 'Synthetix Neural Systems Ltd', replacement: '[TARGET_ACQUISITION_CO]', type: 'FINANCIAL' as const },
-    { name: 'Neuromorphic Labs Inc', replacement: '[TARGET_ACQUISITION_CO]', type: 'FINANCIAL' as const },
-    { name: 'Horizon Ventures Global', replacement: '[LEAD_SPONSOR_FUND]', type: 'FINANCIAL' as const }
-  ];
-
-  for (const item of institutionalEntities) {
-    if (workingText.includes(item.name)) {
-      workingText = workingText.split(item.name).join(item.replacement);
-      tokens.push({ original: item.name, replacement: item.replacement, type: item.type });
-    }
+  // 5. Dates of birth and labeled record identifiers (HIPAA identifiers)
+  const dobRegex = /\b(?:DOB|D\.O\.B\.?|Date[ \t]+of[ \t]+Birth)[ \t]*[:\-–—][ \t]*([0-9A-Za-z][0-9A-Za-z/.,\- ]*?[0-9])(?=[ \t]*(?:[|;()\n]|$))/gi;
+  for (const m of rawText.matchAll(dobRegex)) {
+    registerHashed(m[1].trim(), 'ID', 'DOB');
+  }
+  const recordIdRegex = /\b(?:MRN|Medical[ \t]+Record(?:[ \t]+(?:No\.?|Number))?|Patient[ \t]+ID|Lic(?:ense)?\.?|Policy(?:[ \t]+(?:No\.?|Number))?|Account(?:[ \t]+(?:No\.?|Number))?)[ \t]*(?:#|No\.?|:)?[ \t]*#?[ \t]*([A-Z]{0,4}-?\d[\dA-Z-]{4,})\b/g;
+  for (const m of rawText.matchAll(recordIdRegex)) {
+    registerHashed(m[1], 'ID', 'RECORD_ID');
   }
 
-  // 6. Dynamic NER: Honorifics (horizontal whitespace only so names never cross newlines)
-  const honorificRegex = /\b(?:Dr\.|Doctor|Prof\.|Professor|Mr\.|Ms\.|Mrs\.)[ \t]+([A-Z][a-zA-Z'-]+(?:[ \t]+[A-Z][a-zA-Z'-]+)+)/g;
-  let match: RegExpExecArray | null;
-  while ((match = honorificRegex.exec(workingText)) !== null) {
-    registerToken(match[0], 'NAME', 'CLINICIAN');
+  // 6. Known institutions & medical systems (before name NER so entities keep specific tags)
+  for (const item of KNOWN_INSTITUTIONS) {
+    register(item.name, item.type, item.replacement);
   }
 
-  // 7. Dynamic NER: Labeled Person Fields (horizontal whitespace only so names never cross newlines)
+  // 7. Labeled person fields (horizontal whitespace only so names never cross newlines)
   const labeledPersonRegex = /\b(?:Patient(?:[ \t]+Name)?|Attending(?:[ \t]+Physician)?|Managing[ \t]+Director|Lead(?:[ \t]+Sponsor|[ \t]+Counsel|[ \t]+Negotiator|[ \t]+Researcher)?|Contact|Client|Subject|Author|User)[ \t]*[:—–-][ \t]*([A-Z][a-zA-Z'-]+(?:[ \t]+[A-Z][a-zA-Z'-]+)+)/g;
-  while ((match = labeledPersonRegex.exec(rawText)) !== null) {
-    if (workingText.includes(match[1])) {
-      registerToken(match[1], 'NAME', 'PERSON');
+  for (const m of rawText.matchAll(labeledPersonRegex)) {
+    registerHashed(m[1], 'NAME', 'PERSON');
+  }
+
+  // 8. Honorific names. Matches are collected from a snapshot first: masking rewrites the text,
+  // so a live regex loop over it would skip names that follow a replaced one.
+  // Abbreviated titles accept a lone surname ("Dr. Chen"); spelled-out titles need a full name.
+  const honorificRegex = /\b(?:(?:Dr|Prof|Mr|Ms|Mrs)\.[ \t]+([A-Z][a-zA-Z'-]+(?:[ \t]+[A-Z][a-zA-Z'-]+)*)|(?:Doctor|Professor)[ \t]+([A-Z][a-zA-Z'-]+(?:[ \t]+[A-Z][a-zA-Z'-]+)+))/g;
+  const honorifics = Array.from(workingText.matchAll(honorificRegex), m => ({ full: m[0], name: m[1] ?? m[2] }));
+  const isFullName = (name: string) => /[ \t]/.test(name);
+
+  for (const h of honorifics.filter(h => isFullName(h.name))) {
+    const rep = registerHashed(h.full, 'NAME', 'CLINICIAN');
+    // The same person mentioned later without the title maps to the same entity token
+    if (rep) register(h.name, 'NAME', rep, true);
+  }
+  for (const h of honorifics.filter(h => !isFullName(h.name))) {
+    const sameEntity = [...tokens, ...knownTokens].find(
+      t => t.type === 'NAME' && /[ \t]/.test(t.original) && t.original.split(/[ \t]+/).pop() === h.name
+    );
+    if (sameEntity) {
+      register(h.full, 'NAME', sameEntity.replacement, true);
+    } else {
+      registerHashed(h.full, 'NAME', 'CLINICIAN');
     }
   }
 
   return {
     sanitizedText: workingText,
     tokens,
-    entityCount: tokens.length
+    entityCount: new Set(tokens.map(t => t.replacement)).size
   };
 }
 
+/**
+ * Restores originals for every placeholder. When several originals share one placeholder
+ * (aliases of the same entity), the first registered — most complete — form is used.
+ */
 export function rehydrateText(sanitizedResponse: string, tokens: RedactionToken[]): string {
   let output = sanitizedResponse;
   for (const token of tokens) {

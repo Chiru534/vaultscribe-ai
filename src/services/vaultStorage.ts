@@ -36,7 +36,8 @@ export async function loadVaultNotes(): Promise<VaultNote[]> {
       req.onsuccess = () => {
         const notes = req.result as VaultNote[];
         if (notes && notes.length > 0) {
-          resolve(notes);
+          // getAll() returns key order; show most recently edited first, as in-session
+          resolve([...notes].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
         } else {
           // Seed with initial high-stakes dossiers
           saveVaultNotes(INITIAL_DOSSIERS).then(() => resolve(INITIAL_DOSSIERS));
@@ -49,15 +50,29 @@ export async function loadVaultNotes(): Promise<VaultNote[]> {
   }
 }
 
+/**
+ * Runs `work` in one readwrite transaction and resolves only once it has committed,
+ * so quota errors and aborted writes are reported instead of silently dropped.
+ */
+async function writeTransaction(work: (store: IDBObjectStore) => void): Promise<void> {
+  const db = await openDB();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
+    work(tx.objectStore(STORE_NAME));
+  });
+}
+
 export async function saveVaultNotes(notes: VaultNote[]): Promise<void> {
   try {
-    const db = await openDB();
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    const store = tx.objectStore(STORE_NAME);
-    store.clear();
-    for (const note of notes) {
-      store.put(note);
-    }
+    await writeTransaction(store => {
+      store.clear();
+      for (const note of notes) {
+        store.put(note);
+      }
+    });
   } catch (err) {
     console.warn('[VaultStorage] Failed to persist notes to IndexedDB:', err);
   }
@@ -65,10 +80,7 @@ export async function saveVaultNotes(notes: VaultNote[]): Promise<void> {
 
 export async function upsertVaultNote(note: VaultNote): Promise<void> {
   try {
-    const db = await openDB();
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    const store = tx.objectStore(STORE_NAME);
-    store.put(note);
+    await writeTransaction(store => store.put(note));
   } catch (err) {
     console.warn('[VaultStorage] Failed to upsert note:', err);
   }
@@ -76,10 +88,7 @@ export async function upsertVaultNote(note: VaultNote): Promise<void> {
 
 export async function deleteVaultNote(id: string): Promise<void> {
   try {
-    const db = await openDB();
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    const store = tx.objectStore(STORE_NAME);
-    store.delete(id);
+    await writeTransaction(store => store.delete(id));
   } catch (err) {
     console.warn('[VaultStorage] Failed to delete note:', err);
   }

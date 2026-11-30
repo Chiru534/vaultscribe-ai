@@ -1,14 +1,17 @@
 import { TargetEngine, RouterResult, TelemetryReport, RedactionToken } from '../types';
 import { sanitizeAndPseudonymize, rehydrateText, computeSha256 } from './piiSanitizer';
-import { queryCloudGeminiFlash } from './firebase';
+import { queryCloudGeminiFlash, queryOnDeviceNano, NANO_LABEL } from './firebase';
 import { generateLocalSummary, generateLocalFlashcards, answerLocalQuestion } from './localAiEngine';
+import { hasPromptApi } from './chromeAi';
 
 function maskWithKnownTokens(input: string, noteTokens: RedactionToken[]): { sanitizedText: string; mergedTokens: RedactionToken[] } {
   let preMasked = input;
-  for (const t of noteTokens) {
+  // Longest originals first so "Dr. Sarah Chen" is masked before its alias "Sarah Chen"
+  const byLength = [...noteTokens].sort((a, b) => b.original.length - a.original.length);
+  for (const t of byLength) {
     preMasked = preMasked.split(t.original).join(t.replacement);
   }
-  const extra = sanitizeAndPseudonymize(preMasked);
+  const extra = sanitizeAndPseudonymize(preMasked, noteTokens);
   const mergedTokens = [...noteTokens];
   for (const qt of extra.tokens) {
     if (!mergedTokens.some(t => t.replacement === qt.replacement)) {
@@ -18,35 +21,9 @@ function maskWithKnownTokens(input: string, noteTokens: RedactionToken[]): { san
   return { sanitizedText: extra.sanitizedText, mergedTokens };
 }
 
-interface ChromeAIWindow extends Window {
-  ai?: {
-    languageModel?: {
-      capabilities?: () => Promise<{ available: string }>;
-      create?: (options?: unknown) => Promise<{
-        prompt: (text: string) => Promise<string>;
-        destroy: () => void;
-      }>;
-    };
-  };
-}
-
-/**
- * Attempts real execution via Chrome Built-in AI (Gemini Nano) if available in browser.
- */
-async function callChromePromptApi(prompt: string): Promise<string | null> {
-  if (typeof window === 'undefined') return null;
-  const win = window as ChromeAIWindow;
-  if (!win.ai?.languageModel?.create) return null;
-
-  try {
-    const session = await win.ai.languageModel.create();
-    const result = await session.prompt(prompt);
-    session.destroy();
-    return result;
-  } catch (err) {
-    console.info('[VaultScribe] Native Gemini Nano prompt API bypassed or pending weights:', err);
-    return null;
-  }
+/** Distinct quarantined entities of the given types (aliases of one entity count once). */
+function countEntities(tokens: RedactionToken[], ...types: RedactionToken['type'][]): number {
+  return new Set(tokens.filter(t => types.includes(t.type)).map(t => t.replacement)).size;
 }
 
 export async function executeHybridAI(
@@ -65,8 +42,7 @@ export async function executeHybridAI(
   const wireHash = await computeSha256(sanitizedText);
 
   // 2. Hardware Capability Probe
-  const win = typeof window !== 'undefined' ? (window as ChromeAIWindow) : null;
-  const hasNativeNano = Boolean(win?.ai?.languageModel?.create);
+  const hasNativeNano = hasPromptApi();
 
   // 3. Routing Logic:
   // - If AirGapped OR simple action (summarize/flashcards/audit) -> Local On-Device
@@ -85,23 +61,24 @@ export async function executeHybridAI(
       output = `### Entity Quarantine Audit
 **Total Protected Entities:** ${entityCount} quarantined in browser memory (zero bytes transmitted)
 
-- **SSNs / Tax IDs:** ${tokens.filter(t => t.type === 'SSN').length} detected & masked
-- **Email Addresses:** ${tokens.filter(t => t.type === 'EMAIL').length} detected & masked
-- **Phone Numbers:** ${tokens.filter(t => t.type === 'PHONE').length} detected & masked
-- **People & Institutions:** ${tokens.filter(t => t.type === 'NAME' || t.type === 'MEDICAL').length} pseudonymized
-- **Financial Figures:** ${tokens.filter(t => t.type === 'FINANCIAL').length} masked`;
+- **SSNs / Tax IDs:** ${countEntities(tokens, 'SSN')} detected & masked
+- **Dates of Birth & Record IDs:** ${countEntities(tokens, 'ID')} detected & masked
+- **Email Addresses:** ${countEntities(tokens, 'EMAIL')} detected & masked
+- **Phone Numbers:** ${countEntities(tokens, 'PHONE')} detected & masked
+- **People & Institutions:** ${countEntities(tokens, 'NAME', 'MEDICAL')} pseudonymized
+- **Financial Figures & Companies:** ${countEntities(tokens, 'FINANCIAL')} masked`;
     } else if (actionType === 'chat_qa') {
       const question = customQuestion || 'What are the key facts in this document?';
       const promptInstruction = `Based strictly on this confidential text, answer the question accurately and concisely:\n\nTEXT:\n${noteContent}\n\nQUESTION:\n${question}`;
 
       let realNanoOutput: string | null = null;
       if (hasNativeNano) {
-        realNanoOutput = await callChromePromptApi(promptInstruction);
+        realNanoOutput = await queryOnDeviceNano(promptInstruction);
       }
 
       if (realNanoOutput && realNanoOutput.trim().length > 0) {
         engine = 'ON_DEVICE_NANO';
-        modelLabel = 'Gemini Nano (Chrome AI)';
+        modelLabel = NANO_LABEL;
         output = realNanoOutput.trim();
       } else {
         engine = 'CLIENT_OFFLINE_WASM';
@@ -115,12 +92,12 @@ export async function executeHybridAI(
 
       let realNanoOutput: string | null = null;
       if (hasNativeNano) {
-        realNanoOutput = await callChromePromptApi(promptInstruction);
+        realNanoOutput = await queryOnDeviceNano(promptInstruction);
       }
 
       if (realNanoOutput && realNanoOutput.trim().length > 0) {
         engine = 'ON_DEVICE_NANO';
-        modelLabel = 'Gemini Nano (Chrome AI)';
+        modelLabel = NANO_LABEL;
         output = realNanoOutput.trim();
       } else {
         engine = 'CLIENT_OFFLINE_WASM';
@@ -131,7 +108,7 @@ export async function executeHybridAI(
       }
     }
   } else {
-    // Cloud Escalation via Firebase AI Logic Gateway
+    // Cloud escalation through Firebase AI Logic. Only masked text is passed on from here.
     engine = 'CLOUD_FLASH_FIREBASE';
     if (actionType === 'chat_qa' && customQuestion) {
       const qResult = maskWithKnownTokens(customQuestion, tokens);
@@ -143,6 +120,7 @@ export async function executeHybridAI(
       });
 
       const cloudRes = await queryCloudGeminiFlash(sanitizedText, 'chat_qa', qResult.sanitizedText, sanitizedHistory);
+      engine = cloudRes.engine;
       modelLabel = cloudRes.modelUsed;
       isFallback = cloudRes.isFallback;
       output = rehydrateText(cloudRes.text, combinedTokens);
@@ -151,6 +129,7 @@ export async function executeHybridAI(
         ? 'ma_analysis'
         : 'deep_synthesis';
       const cloudRes = await queryCloudGeminiFlash(sanitizedText, taskKey);
+      engine = cloudRes.engine;
       modelLabel = cloudRes.modelUsed;
       isFallback = cloudRes.isFallback;
       output = rehydrateText(cloudRes.text, tokens);

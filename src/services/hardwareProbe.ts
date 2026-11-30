@@ -1,3 +1,5 @@
+import { hasPromptApi, getNanoAvailability } from './chromeAi';
+
 export interface HardwareDiagnostics {
   webGpuSupported: boolean;
   chromePromptApiAvailable: boolean;
@@ -28,23 +30,17 @@ export async function probeHardwareCapabilities(): Promise<HardwareDiagnostics> 
 
   // 2. Chrome Prompt API Probe
   let chromePromptApiAvailable = false;
-  let chromePromptApiStatus = 'Unavailable in this browser build (requires Chrome Dev/Canary)';
-  
-  if (typeof window !== 'undefined') {
-    const win = window as unknown as { ai?: { languageModel?: { capabilities?: () => Promise<{ available: string }> } } };
-    if (win.ai?.languageModel) {
-      chromePromptApiAvailable = true;
-      try {
-        if (win.ai.languageModel.capabilities) {
-          const cap = await win.ai.languageModel.capabilities();
-          chromePromptApiStatus = `Detected (Status: ${cap.available})`;
-        } else {
-          chromePromptApiStatus = 'Detected (API present)';
-        }
-      } catch {
-        chromePromptApiStatus = 'Detected (Capabilities probe failed)';
-      }
-    }
+  let chromePromptApiStatus = 'Not exposed by this browser (local extractive engine in use)';
+
+  if (hasPromptApi()) {
+    const availability = await getNanoAvailability();
+    chromePromptApiAvailable = availability === 'available';
+    chromePromptApiStatus = {
+      available: 'Gemini Nano ready (on-device)',
+      downloadable: 'Detected (model not downloaded yet)',
+      downloading: 'Detected (model downloading...)',
+      unavailable: 'Detected (unsupported on this device)'
+    }[availability];
   }
 
   // 3. Storage Quota

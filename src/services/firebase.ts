@@ -1,7 +1,9 @@
 import { initializeApp, getApps, FirebaseApp } from 'firebase/app';
-import { getAI, getGenerativeModel } from 'firebase/ai';
-import { initializeAppCheck, ReCaptchaV3Provider } from 'firebase/app-check';
+import { getAI, getGenerativeModel, InferenceMode, InferenceSource } from 'firebase/ai';
+import { initializeAppCheck, ReCaptchaV3Provider, CustomProvider } from 'firebase/app-check';
+import { TargetEngine } from '../types';
 import { extractRelevantExcerpts } from './localAiEngine';
+import { getNanoAvailability } from './chromeAi';
 
 // User's Active Firebase Configuration
 const firebaseConfig = {
@@ -21,23 +23,81 @@ if (!getApps().length) {
   app = getApps()[0];
 }
 
-// Initialize Firebase App Check only when a real reCAPTCHA site key is provided
-const recaptchaKey = import.meta.env.VITE_FIREBASE_RECAPTCHA_KEY;
-if (typeof window !== 'undefined' && recaptchaKey) {
+/**
+ * Firebase App Check. Attests that requests to Firebase AI Logic come from this app.
+ *  - VITE_FIREBASE_RECAPTCHA_KEY: reCAPTCHA v3 site key registered for the web app (hosted builds)
+ *  - VITE_FIREBASE_APPCHECK_DEBUG_TOKEN: a debug token registered in the Firebase console
+ *    (local development). "true" makes the SDK print a fresh token to register.
+ */
+const recaptchaKey: string | undefined = import.meta.env.VITE_FIREBASE_RECAPTCHA_KEY;
+const debugToken: string | undefined = import.meta.env.VITE_FIREBASE_APPCHECK_DEBUG_TOKEN;
+
+function startAppCheck(): 'recaptcha' | 'debug' | 'off' {
+  if (typeof window === 'undefined' || (!recaptchaKey && !debugToken)) return 'off';
   try {
+    if (debugToken) {
+      (self as unknown as { FIREBASE_APPCHECK_DEBUG_TOKEN?: string | boolean }).FIREBASE_APPCHECK_DEBUG_TOKEN =
+        debugToken === 'true' ? true : debugToken;
+    }
     initializeAppCheck(app, {
-      provider: new ReCaptchaV3Provider(recaptchaKey),
+      provider: recaptchaKey
+        ? new ReCaptchaV3Provider(recaptchaKey)
+        // With a debug token the SDK exchanges that token and never asks the provider
+        : new CustomProvider({
+            getToken: () => Promise.reject(new Error('This build attests with an App Check debug token only'))
+          }),
       isTokenAutoRefreshEnabled: true
     });
+    return debugToken ? 'debug' : 'recaptcha';
   } catch (err) {
     console.info('[VaultScribe] Firebase App Check initialization skipped:', err);
+    return 'off';
   }
 }
 
-// Canonical Firebase AI Logic instance (Gemini via Firebase)
+export const APP_CHECK_MODE = startAppCheck();
+
+// Firebase AI Logic instance. Every model call in the app, on-device or cloud, goes through it.
 const ai = getAI(app);
 
+/** Cloud models in priority order; the next one is tried when a call fails or times out. */
+export const CLOUD_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'] as const;
+export const FIREBASE_PROJECT_ID: string = firebaseConfig.projectId;
+const CLOUD_TIMEOUT_MS = 15000;
+const HYBRID_TIMEOUT_MS = 30000;
+const ON_DEVICE_TIMEOUT_MS = 45000;
+
+export const NANO_LABEL = 'Gemini Nano (Firebase AI Logic)';
+
 export { app, ai };
+
+function withTimeout<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    work,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${what} timed out after ${ms}ms`)), ms);
+    })
+  ]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Runs a prompt on Gemini Nano through Firebase AI Logic hybrid inference in
+ * ONLY_ON_DEVICE mode, so the text can never be routed to the cloud.
+ * Returns null when the on-device model is not ready (a multi-gigabyte download is never
+ * started in the middle of a request) or the call fails; callers then use the local engine.
+ */
+export async function queryOnDeviceNano(prompt: string): Promise<string | null> {
+  if ((await getNanoAvailability()) !== 'available') return null;
+  try {
+    const model = getGenerativeModel(ai, { mode: InferenceMode.ONLY_ON_DEVICE });
+    const result = await withTimeout(model.generateContent(prompt), ON_DEVICE_TIMEOUT_MS, 'On-device inference');
+    return result.response.text().trim() || null;
+  } catch (err) {
+    console.info('[VaultScribe] On-device inference unavailable, using the local extractive engine:', err);
+    return null;
+  }
+}
 
 /**
  * Context-aware fallback used when Firebase AI Logic API is disabled, offline,
@@ -48,6 +108,8 @@ export interface CloudQueryResult {
   text: string;
   modelUsed: string;
   isFallback: boolean;
+  /** Where the answer was actually produced. */
+  engine: TargetEngine;
 }
 
 function dynamicCloudFallback(sanitizedPrompt: string, taskType: string, customQuestion?: string): CloudQueryResult {
@@ -59,8 +121,9 @@ function dynamicCloudFallback(sanitizedPrompt: string, taskType: string, customQ
 
     return {
       text: body,
-      modelUsed: 'Offline Fallback Engine',
-      isFallback: true
+      modelUsed: 'Local Extractive Engine',
+      isFallback: true,
+      engine: 'CLIENT_OFFLINE_WASM'
     };
   }
 
@@ -72,18 +135,20 @@ function dynamicCloudFallback(sanitizedPrompt: string, taskType: string, customQ
   );
   const points = excerpts.length > 0
     ? excerpts.map((line, i) => `${i + 1}. ${line}`).join('\n')
-    : '1. Document validated under zero-knowledge PII quarantine.';
+    : '1. No summary could be extracted from the masked text.';
 
   return {
     text: `### Key Synthesized Takeaways\n${points}`,
-    modelUsed: 'Offline Fallback Engine',
-    isFallback: true
+    modelUsed: 'Local Extractive Engine',
+    isFallback: true,
+    engine: 'CLIENT_OFFLINE_WASM'
   };
 }
 
 /**
- * Executes Cloud Gemini Flash via Firebase AI Logic Gateway.
- * Accepts optional sanitized conversation history for coherent multi-turn chat.
+ * Sends an already-masked prompt to Gemini Flash through Firebase AI Logic hybrid inference.
+ * Order: cloud model 1, cloud model 2 with on-device fallback, then the local extractive engine.
+ * Accepts optional masked conversation history for coherent multi-turn chat.
  */
 export async function queryCloudGeminiFlash(
   sanitizedPrompt: string,
@@ -115,20 +180,36 @@ Do NOT invent fake ASCII banners or classification stamps. Preserve bracketed to
 CONTENT:
 ${sanitizedPrompt}`;
 
-  for (const modelName of ['gemini-3.5-flash-lite', 'gemini-3.8-flash']) {
+  // Last resort before the extractive engine: the same masked prompt on Gemini Nano
+  const onDeviceFallback = async (): Promise<CloudQueryResult> => {
+    const text = await queryOnDeviceNano(prompt);
+    return text
+      ? { text, modelUsed: NANO_LABEL, isFallback: true, engine: 'ON_DEVICE_NANO' }
+      : dynamicCloudFallback(sanitizedPrompt, taskType, customQuestion);
+  };
+
+  // Don't burn cloud timeouts when the browser already knows it has no network
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return onDeviceFallback();
+  }
+
+  // Attempt 1 stays strictly in the cloud. Attempt 2 uses PREFER_IN_CLOUD, so Firebase AI Logic
+  // itself falls back to the on-device model when the cloud call fails.
+  const attempts = [
+    { modelName: CLOUD_MODELS[0], mode: InferenceMode.ONLY_IN_CLOUD, timeoutMs: CLOUD_TIMEOUT_MS },
+    { modelName: CLOUD_MODELS[1], mode: InferenceMode.PREFER_IN_CLOUD, timeoutMs: HYBRID_TIMEOUT_MS }
+  ];
+
+  for (const { modelName, mode, timeoutMs } of attempts) {
     try {
-      const model = getGenerativeModel(ai, { model: modelName });
-      const result = await Promise.race([
-        model.generateContent(prompt),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Firebase AI Logic timeout')), 15000))
-      ]);
+      const model = getGenerativeModel(ai, { mode, inCloudParams: { model: modelName } });
+      const result = await withTimeout(model.generateContent(prompt), timeoutMs, `Firebase AI Logic (${modelName})`);
       const text = result.response.text().trim();
       if (text.length > 0) {
-        return {
-          text,
-          modelUsed: modelName,
-          isFallback: false
-        };
+        const ranOnDevice = result.response.inferenceSource === InferenceSource.ON_DEVICE;
+        return ranOnDevice
+          ? { text, modelUsed: NANO_LABEL, isFallback: true, engine: 'ON_DEVICE_NANO' }
+          : { text, modelUsed: modelName, isFallback: false, engine: 'CLOUD_FLASH_FIREBASE' };
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
