@@ -81,6 +81,7 @@ export default function App() {
   const [chatThreads, setChatThreads] = useState<Record<string, ChatMessage[]>>({});
   const [chatInput, setChatInput] = useState<string>('');
   const [actionError, setActionError] = useState<string | null>(null);
+  const [showEscalateConfirm, setShowEscalateConfirm] = useState<boolean>(false);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const chatInputRef = useRef<HTMLInputElement>(null);
 
@@ -102,16 +103,17 @@ export default function App() {
 
   // Escape closes whichever modal is open
   useEffect(() => {
-    if (!showDiffModal && !showDiagModal) return;
+    if (!showDiffModal && !showDiagModal && !showEscalateConfirm) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setShowDiffModal(false);
         setShowDiagModal(false);
+        setShowEscalateConfirm(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showDiffModal, showDiagModal]);
+  }, [showDiffModal, showDiagModal, showEscalateConfirm]);
 
   const handleOpenDiagnostics = () => {
     setShowDiagModal(true);
@@ -259,7 +261,10 @@ export default function App() {
     }));
   };
 
-  const handleRunAi = async (action: 'summarize' | 'flashcards' | 'deep_synthesis' | 'audit_pii') => {
+  const handleRunAi = async (
+    action: 'summarize' | 'flashcards' | 'deep_synthesis' | 'audit_pii',
+    airGapped: boolean = isAirGapped
+  ) => {
     if (!activeNote.content.trim()) return;
     const targetNoteId = activeNote.id;
     setIsExecuting(true);
@@ -267,7 +272,7 @@ export default function App() {
     setActiveRightTab('output');
     setMobilePane('assistant');
     try {
-      const result = await executeHybridAI(activeNote.content, action, isAirGapped);
+      const result = await executeHybridAI(activeNote.content, action, airGapped);
       setLatestResult(result);
       setResultsByNote(prev => ({ ...prev, [targetNoteId]: result }));
       recordSavings(result);
@@ -277,6 +282,21 @@ export default function App() {
     } finally {
       setIsExecuting(false);
     }
+  };
+
+  // Escalation needs the cloud. With Air-Gap on, ask before switching it off.
+  const handleEscalate = () => {
+    if (isAirGapped) {
+      setShowEscalateConfirm(true);
+      return;
+    }
+    handleRunAi('deep_synthesis');
+  };
+
+  const handleConfirmEscalate = () => {
+    setShowEscalateConfirm(false);
+    setIsAirGapped(false);
+    handleRunAi('deep_synthesis', false);
   };
 
   const handleSendChat = async (questionOverride?: string) => {
@@ -711,10 +731,10 @@ ${activeNote.content}
             </div>
 
             <button
-              disabled={isExecuting || isAirGapped || !hasContent}
-              onClick={() => handleRunAi('deep_synthesis')}
+              disabled={isExecuting || !hasContent}
+              onClick={handleEscalate}
               className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-md bg-cloud-solid px-3 font-medium text-white transition-colors hover:bg-[#1a82ff] disabled:cursor-not-allowed disabled:bg-white/[0.05] disabled:text-fg-subtle"
-              title={!hasContent ? 'Add note text first' : isAirGapped ? 'Switch Air-Gap Flight Mode off to send masked text to Gemini' : 'Send the masked note to Gemini Flash'}
+              title={!hasContent ? 'Add note text first' : isAirGapped ? 'Air-Gap Flight Mode is on. You will be asked before anything is sent.' : 'Send the masked note to Gemini Flash'}
             >
               <Cloud className="h-3.5 w-3.5" aria-hidden="true" />
               Escalate to Gemini Flash
@@ -944,6 +964,45 @@ ${activeNote.content}
           </button>
         ))}
       </nav>
+
+      {/* ESCALATE WHILE AIR-GAPPED */}
+      {showEscalateConfirm && (
+        <div
+          className="dialog-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 sm:p-6"
+          onClick={() => setShowEscalateConfirm(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="escalate-title"
+            onClick={e => e.stopPropagation()}
+            className="dialog-panel w-full max-w-md rounded-xl border border-line-strong bg-panel p-5"
+          >
+            <h3 id="escalate-title" className="text-[15px] font-semibold">Air-Gap Flight Mode is on</h3>
+            <p className="mt-2 leading-relaxed text-fg-muted">
+              Escalating sends this note to Gemini Flash through Firebase AI Logic. Names, IDs and contact
+              details are replaced with placeholders on this device first, and restored here when the answer
+              returns.
+            </p>
+            <p className="mt-2 leading-relaxed text-fg-muted">
+              Air-Gap Flight Mode will be switched off. You can switch it back on from the top bar.
+            </p>
+            <div className="mt-5 flex flex-wrap justify-end gap-2">
+              <button onClick={() => setShowEscalateConfirm(false)} className={ghostButton}>
+                Keep Air-Gap on
+              </button>
+              <button
+                autoFocus
+                onClick={handleConfirmEscalate}
+                className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-md bg-cloud-solid px-3 font-medium text-white transition-colors hover:bg-[#1a82ff]"
+              >
+                <Cloud className="h-3.5 w-3.5" aria-hidden="true" />
+                Switch off and escalate
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* HARDWARE DIAGNOSTICS */}
       {showDiagModal && hardwareDiag && (
