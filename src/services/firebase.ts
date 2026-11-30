@@ -1,9 +1,9 @@
 import { initializeApp, getApps, FirebaseApp } from 'firebase/app';
-import { getAI, getGenerativeModel, InferenceMode, InferenceSource } from 'firebase/ai';
+import { getAI, getGenerativeModel, InferenceMode, InferenceSource, OnDeviceParams } from 'firebase/ai';
 import { initializeAppCheck, ReCaptchaV3Provider, CustomProvider } from 'firebase/app-check';
 import { TargetEngine } from '../types';
 import { extractRelevantExcerpts } from './localAiEngine';
-import { getNanoAvailability } from './chromeAi';
+import { getNanoAvailability, NANO_SESSION_OPTIONS } from './chromeAi';
 
 // Firebase web app config, read from .env.local at build time (see .env.example).
 // Nothing is hard-coded here so the repository carries no project keys.
@@ -74,6 +74,11 @@ const ON_DEVICE_TIMEOUT_MS = 45000;
 
 export const NANO_LABEL = 'Gemini Nano (Firebase AI Logic)';
 
+// The SDK's default on-device session also asks for image input. Chrome can report that
+// combination as unavailable while the text model is ready, which made every on-device
+// call fail. The app only sends text, so it asks for a text-only session.
+const ON_DEVICE_PARAMS: OnDeviceParams = { createOptions: NANO_SESSION_OPTIONS };
+
 export { app, ai };
 
 function withTimeout<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
@@ -95,7 +100,7 @@ function withTimeout<T>(work: Promise<T>, ms: number, what: string): Promise<T> 
 export async function queryOnDeviceNano(prompt: string): Promise<string | null> {
   if ((await getNanoAvailability()) !== 'available') return null;
   try {
-    const model = getGenerativeModel(ai, { mode: InferenceMode.ONLY_ON_DEVICE });
+    const model = getGenerativeModel(ai, { mode: InferenceMode.ONLY_ON_DEVICE, onDeviceParams: ON_DEVICE_PARAMS });
     const result = await withTimeout(model.generateContent(prompt), ON_DEVICE_TIMEOUT_MS, 'On-device inference');
     return result.response.text().trim() || null;
   } catch (err) {
@@ -207,7 +212,7 @@ ${sanitizedPrompt}`;
 
   for (const { modelName, mode, timeoutMs } of attempts) {
     try {
-      const model = getGenerativeModel(ai, { mode, inCloudParams: { model: modelName } });
+      const model = getGenerativeModel(ai, { mode, inCloudParams: { model: modelName }, onDeviceParams: ON_DEVICE_PARAMS });
       const result = await withTimeout(model.generateContent(prompt), timeoutMs, `Firebase AI Logic (${modelName})`);
       const text = result.response.text().trim();
       if (text.length > 0) {

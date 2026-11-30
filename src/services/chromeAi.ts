@@ -20,7 +20,14 @@ interface LanguageModelFactory {
   create?: (options?: unknown) => Promise<LanguageModelSession>;
 }
 
-const SESSION_OPTIONS = {
+/**
+ * Text-only English sessions. firebase.ts passes the same options to Firebase AI Logic,
+ * so the probe and the real call always ask Chrome about the same kind of session.
+ */
+export const NANO_SESSION_OPTIONS: {
+  expectedInputs: { type: 'text'; languages: string[] }[];
+  expectedOutputs: { type: 'text'; languages: string[] }[];
+} = {
   expectedInputs: [{ type: 'text', languages: ['en'] }],
   expectedOutputs: [{ type: 'text', languages: ['en'] }]
 };
@@ -43,7 +50,7 @@ export async function getNanoAvailability(): Promise<NanoAvailability> {
   if (!factory?.create) return 'unavailable';
   try {
     if (factory.availability) {
-      const status = await factory.availability(SESSION_OPTIONS);
+      const status = await factory.availability(NANO_SESSION_OPTIONS);
       if (status === 'available' || status === 'downloadable' || status === 'downloading') return status;
       // Some Chrome builds report "readily" from older drafts
       return status === 'readily' ? 'available' : 'unavailable';
